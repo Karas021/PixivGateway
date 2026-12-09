@@ -1,0 +1,339 @@
+"""下载任务：解析 → 入 aria2 → 轮询 → 动图转码 → 落库 → 记 ledger。
+
+任务状态全部在内存 + state/jobs.json 落盘，aria2 只是执行器，不做状态源。
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from . import naming, storage, util
+from .aria2 import Aria2, Aria2Error
+from .pixiv import Pixiv, PixivError
+
+
+class JobStore:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.path = cfg.state_dir / "jobs.json"
+        self.lock = threading.RLock()
+        self.jobs: dict[str, dict] = util.read_json(self.path, {})
+        self.pixiv = Pixiv(cfg)
+        self.aria2 = Aria2(cfg)
+        self._stop = threading.Event()
+        self._worker: threading.Thread | None = None
+
+    # ---------- 对外 ----------
+    def start(self) -> None:
+        if self._worker and self._worker.is_alive():
+            return
+        self._worker = threading.Thread(target=self._loop, name="job-worker", daemon=True)
+        self._worker.start()
+
+    def submit(self, payload: dict, master) -> dict:
+        work_id = util.s(payload.get("workId"))
+        if not work_id.isdigit():
+            raise ValueError("workId 必须是纯数字作品ID")
+        library_key = util.s(payload.get("library")) or self.cfg.default_library
+        library = self.cfg.library_path(library_key)
+        if library is None:
+            raise ValueError(f"未知 library「{library_key}」，可选：{', '.join(self.cfg.libraries)}")
+        if not library.exists() and not library.parent.exists():
+            raise ValueError(f"图库路径不可用：{library}（盘符或上级目录不存在）")
+
+        filename = util.s(payload.get("filename"))
+        pages_in = payload.get("pages") or "all"
+        if pages_in != "all" and not isinstance(pages_in, list):
+            raise ValueError("pages 只能是 \"all\" 或页码数组")
+
+        if filename:
+            check = naming.validate(filename, master, str(library))
+            if not check["ok"]:
+                return {"ok": False, "status": 422, "check": check}
+            if check["parsed"]["workId"] and str(check["parsed"]["workId"]) != work_id:
+                return {
+                    "ok": False,
+                    "status": 422,
+                    "check": {
+                        "ok": False,
+                        "errors": [{
+                            "code": "WORK_ID_MISMATCH",
+                            "message": f"文件名里的作品ID {check['parsed']['workId']} 与 workId {work_id} 不一致",
+                        }],
+                        "warnings": check["warnings"],
+                        "suggested": None,
+                        "parsed": check["parsed"],
+                    },
+                }
+
+        job = {
+            "id": f"j{int(time.time() * 1000)}{os.getpid() % 1000}",
+            "createdAt": util.now_iso(),
+            "state": "queued",
+            "workId": work_id,
+            "library": library_key,
+            "libraryPath": str(library),
+            "filename": filename,
+            "pagesRequested": pages_in,
+            "force": bool(payload.get("force")),
+            "ugoiraFormat": util.s(payload.get("ugoiraFormat")) or self.cfg.ugoira.get("format"),
+            "warnings": (check["warnings"] if filename else []),
+            "resolved": None,
+            "plan": [],
+            "error": None,
+            "finishedAt": None,
+        }
+        with self.lock:
+            self.jobs[job["id"]] = job
+            self._save()
+        return {"ok": True, "status": 200, "job": job}
+
+    def get(self, job_id: str) -> dict | None:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def recent(self, limit: int = 20) -> list[dict]:
+        with self.lock:
+            items = sorted(self.jobs.values(), key=lambda j: j["createdAt"], reverse=True)
+        return items[:limit]
+
+    # ---------- 内部 ----------
+    def _save(self) -> None:
+        with self.lock:
+            util.write_json(self.path, self.jobs)
+
+    def _patch(self, job: dict, **kw) -> None:
+        with self.lock:
+            job.update(kw)
+            self._save()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            pending = None
+            with self.lock:
+                for job in sorted(self.jobs.values(), key=lambda j: j["createdAt"]):
+                    if job["state"] == "queued":
+                        pending = job
+                        break
+            if not pending:
+                time.sleep(1)
+                continue
+            self._patch(pending, state="running")
+            try:
+                self._run(pending)
+            except PixivError as e:
+                self._patch(pending, state="failed", error=f"{e.code}: {e.message}",
+                            finishedAt=util.now_iso())
+            except Aria2Error as e:
+                self._patch(pending, state="failed", error=e.message, finishedAt=util.now_iso())
+            except Exception as e:  # noqa: BLE001 - 单任务失败不应拖死 worker
+                self._patch(pending, state="failed", error=f"{type(e).__name__}: {e}",
+                            finishedAt=util.now_iso())
+
+    def _run(self, job: dict) -> None:
+        library = Path(job["libraryPath"])
+        library.mkdir(parents=True, exist_ok=True)
+        info = self.pixiv.resolve(job["workId"])
+        self._patch(job, resolved={
+            "type": info["type"],
+            "pageCount": info["pageCount"],
+            "authorId": info["authorId"],
+            "authorName": info["authorName"],
+            "tags": info["tags"],
+            "title": info["title"],
+        })
+
+        if info["type"] == "ugoira":
+            self._run_ugoira(job, info, library)
+        else:
+            self._run_illust(job, info, library)
+
+    # ---------- 静态图 ----------
+    def _run_illust(self, job: dict, info: dict, library: Path) -> None:
+        wanted = info["pages"]
+        if job["pagesRequested"] != "all":
+            want = {int(p) for p in job["pagesRequested"]}
+            wanted = [p for p in wanted if p["page"] in want]
+        if not wanted:
+            raise PixivError(422, "NO_PAGE", "pages 过滤后没有可下载的页")
+
+        existing = self._existing_pages()
+        done_wid = existing.get(job["workId"], set())
+
+        plan = []
+        for item in wanted:
+            page = item["page"]
+            if job["filename"]:
+                name = naming.page_variant(job["filename"], page)
+                if page > 0 and name == job["filename"]:
+                    raise PixivError(
+                        422, "NAME_NO_PAGE_TOKEN",
+                        "多页作品提供的文件名里没有 _pN，无法派生其他页的规范名",
+                    )
+            else:
+                name = naming.fallback_name(job["workId"], page, item["ext"])
+            target = library / name
+            state = "pending"
+            if target.exists() and not job["force"]:
+                state = "skipped_exists"
+            elif page in done_wid and not job["force"]:
+                state = "skipped_downloaded"
+            plan.append({"page": page, "name": name, "url": item["url"],
+                         "gid": None, "state": state, "error": None})
+
+        self._patch(job, plan=plan)
+        todo = [p for p in plan if p["state"] == "pending"]
+        if not todo:
+            self._finish(job, "done")
+            return
+
+        for item in todo:
+            item["gid"] = self.aria2.add(item["url"], str(library), item["name"])
+            item["state"] = "downloading"
+        self._patch(job, plan=plan)
+
+        self._wait(job, todo)
+
+        ok_files, ok_pages = [], []
+        for item in plan:
+            if item["state"] == "complete" or item["state"] == "skipped_exists":
+                ok_files.append(item["name"])
+                ok_pages.append(item["page"])
+        if ok_pages:
+            storage.record(self.cfg.state_dir, job["workId"], ok_pages, ok_files)
+        failed = [p for p in plan if p["state"] in ("error", "timeout")]
+        self._finish(job, "partial" if failed else "done")
+
+    # ---------- 动图 ----------
+    def _run_ugoira(self, job: dict, info: dict, library: Path) -> None:
+        fmt = (job["ugoiraFormat"] or "apng").lower()
+        if fmt not in ("gif", "apng"):
+            raise PixivError(422, "BAD_UGOIRA_FORMAT",
+                             "ugoiraFormat 只支持 gif / apng（mp4/webp 会被 PixivManager 判为非法扩展名）")
+        ext = "gif" if fmt == "gif" else "png"
+        name = (naming.ugoira_variant(job["filename"], ext) if job["filename"]
+                else naming.fallback_name(job["workId"], None, ext))
+        target = library / name
+        if target.exists() and not job["force"]:
+            storage.record(self.cfg.state_dir, job["workId"], [0], [name])
+            self._patch(job, plan=[{"page": 0, "name": name, "url": info["ugoira"]["src"],
+                                    "gid": None, "state": "skipped_exists", "error": None}])
+            self._finish(job, "done")
+            return
+
+        tmp = self.cfg.tmp_dir / f"ugoira_{job['id']}"
+        tmp.mkdir(parents=True, exist_ok=True)
+        zip_name = f"{job['workId']}_ugoira.zip"
+        gid = self.aria2.add(info["ugoira"]["src"], str(tmp), zip_name)
+        plan = [{"page": 0, "name": name, "url": info["ugoira"]["src"],
+                 "gid": gid, "state": "downloading", "error": None}]
+        self._patch(job, plan=plan)
+        self._wait(job, plan)
+        if plan[0]["state"] != "complete":
+            shutil.rmtree(tmp, ignore_errors=True)
+            self._finish(job, "failed")
+            return
+
+        self._patch(job, plan=[{**plan[0], "state": "converting"}])
+        out_tmp = self._convert_ugoira(tmp / zip_name, info["ugoira"], fmt)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(out_tmp, target)
+        shutil.rmtree(tmp, ignore_errors=True)
+        storage.record(self.cfg.state_dir, job["workId"], [0], [name])
+        self._patch(job, plan=[{"page": 0, "name": name, "url": info["ugoira"]["src"],
+                                "gid": gid, "state": "complete", "error": None}])
+        self._finish(job, "done")
+
+    def _convert_ugoira(self, zip_path: Path, meta: dict, fmt: str) -> Path:
+        frames_dir = zip_path.parent / "frames"
+        frames_dir.mkdir(exist_ok=True)
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(frames_dir)
+
+        lines = []
+        for frame in meta["frames"]:
+            src = frames_dir / frame["file"]
+            if not src.exists():
+                raise RuntimeError(f"zip 里缺帧文件 {frame['file']}")
+            lines.append(f"file '{src.as_posix()}'")
+            delay = max(frame["delay"], 10) / 1000.0
+            lines.append(f"duration {delay:.3f}")
+        list_file = zip_path.parent / "frames.txt"
+        list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        ffmpeg = self.cfg.ffmpeg
+        if not ffmpeg or not Path(ffmpeg).exists():
+            raise RuntimeError(f"ffmpeg 不存在：{ffmpeg}")
+
+        max_width = int(self.cfg.ugoira.get("max_width") or 0)
+        scale = f"scale={max_width}:-2:flags=lanczos," if max_width > 0 else ""
+        colors = max(2, min(int(self.cfg.ugoira.get("colors") or 256), 256))
+
+        if fmt == "gif":
+            out = zip_path.parent / "out.gif"
+            vf = (f"{scale}split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
+                  f"[b][p]paletteuse=dither=sierra2_4a")
+            cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                   "-fps_mode", "vfr", "-vf", vf, "-loop", "0", str(out)]
+        else:
+            out = zip_path.parent / "out.png"
+            vf = f"{scale}split[a][b];[a]palettegen=max_colors={colors}[p];[b][p]paletteuse"
+            cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                   "-fps_mode", "vfr", "-vf", vf, "-f", "apng", "-plays", "0", str(out)]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=600)
+        if proc.returncode != 0 or not out.exists():
+            raise RuntimeError(f"ffmpeg 转换失败：{(proc.stderr or '')[-400:]}")
+        return out
+
+    # ---------- 轮询 ----------
+    def _wait(self, job: dict, items: list[dict]) -> None:
+        deadline = time.time() + self.cfg.download_timeout_sec
+        pending = [i for i in items if i.get("gid")]
+        while pending:
+            if time.time() > deadline:
+                for item in pending:
+                    item["state"] = "timeout"
+                    item["error"] = "下载超时"
+                    self.aria2.remove(item["gid"])
+                break
+            time.sleep(1)
+            still = []
+            for item in pending:
+                try:
+                    st = self.aria2.status(item["gid"])
+                except Aria2Error as e:
+                    item["state"] = "error"
+                    item["error"] = e.message
+                    continue
+                status = st.get("status")
+                if status == "complete":
+                    files = st.get("files") or []
+                    length = int((files[0] or {}).get("length") or 0) if files else 0
+                    if length <= 0:
+                        item["state"] = "error"
+                        item["error"] = "下载完成但文件长度为 0"
+                    else:
+                        item["state"] = "complete"
+                elif status in ("error", "removed"):
+                    item["state"] = "error"
+                    item["error"] = st.get("errorMessage") or f"aria2 状态 {status}"
+                else:
+                    item["speed"] = st.get("downloadSpeed")
+                    still.append(item)
+            pending = still
+            self._patch(job, plan=job["plan"])
+
+    def _existing_pages(self) -> dict[str, set[int]]:
+        snap = storage.snapshot(self.cfg.state_dir, self.cfg.indexes_dir)
+        return {k: set(v) for k, v in snap["works"].items()}
+
+    def _finish(self, job: dict, state: str) -> None:
+        self._patch(job, state=state, finishedAt=util.now_iso())

@@ -1,0 +1,66 @@
+"""命名复核自检：python selftest.py（标准库 unittest，无第三方依赖）。
+
+这些用例是「规则与 PixivManager/FileNameParser 同语义」的锚点；改 naming.py 先跑一遍。
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from gateway import config, master, naming
+
+CFG = config.load()
+_, _, MASTER = master.current(CFG.master_path)
+LIB = r"E:\Pic\作品,角色,id作者Tag"
+
+
+def codes(result: dict) -> list[str]:
+    return [e["code"] for e in result["errors"]]
+
+
+def warns(result: dict) -> list[str]:
+    return [w["code"] for w in result["warnings"]]
+
+
+class NamingTest(unittest.TestCase):
+    def test_valid(self):
+        r = naming.validate("BangDream,Mygo,若叶睦,1234567,作者名,1329834_p0.png", MASTER, LIB)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["parsed"]["workId"], "1329834")
+        self.assertEqual(r["parsed"]["page"], "0")
+        self.assertEqual(r["parsed"]["authorId"], "1234567")
+
+    def test_unknown_tag(self):
+        r = naming.validate("不存在的标签,1234567,作者名,1329834_p1.jpg", MASTER, LIB)
+        self.assertIn("UNKNOWN_TAG", codes(r))
+        self.assertEqual(r["suggested"], "1234567,作者名,1329834_p1.jpg")
+
+    def test_append_missing_and_order(self):
+        missing = naming.validate("Mygo,若叶睦,1234567,作者名,1329834_p0.png", MASTER, LIB)
+        self.assertIn("APPEND_MISSING", codes(missing))
+        self.assertTrue(missing["suggested"].startswith("BangDream,Mygo"))
+
+        wrong_order = naming.validate("Mygo,BangDream,若叶睦,1234567,作者名,1329834_p0.png",
+                                      MASTER, LIB)
+        self.assertIn("APPEND_ORDER", codes(wrong_order))
+        self.assertTrue(wrong_order["suggested"].startswith("BangDream,Mygo"))
+
+    def test_fallback_name_is_parseable(self):
+        r = naming.validate(naming.fallback_name("1329834", 0, "png"), MASTER, LIB)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("MISSING_AUTHOR_INFO", warns(r))
+
+    def test_bad_ext_and_ugoira(self):
+        self.assertIn("BAD_EXT",
+                      codes(naming.validate("BangDream,Mygo,1,作,1329834_p0.mp4", MASTER, LIB)))
+        ok = naming.validate("BangDream,Mygo,若叶睦,1234567,作者名,1329834_ugoira.gif", MASTER, LIB)
+        self.assertTrue(ok["ok"], ok)
+        self.assertTrue(ok["parsed"]["ugoira"])
+
+    def test_page_and_ugoira_variants(self):
+        self.assertEqual(naming.page_variant("a,b,c,d,123_p0.png", 3), "a,b,c,d,123_p3.png")
+        self.assertEqual(naming.ugoira_variant("a,b,c,d,123_p0.png", "gif"), "a,b,c,d,123_ugoira.gif")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

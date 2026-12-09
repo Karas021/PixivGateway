@@ -1,0 +1,43 @@
+# PixivGateway
+
+给油猴面板用的本机服务（Python 标准库，无依赖）。**定位**：PC 侧数据源 + 执行器，不做 UI、不做图库浏览。
+
+## 要改 X 先看哪
+
+| 任务 | 文件 |
+|---|---|
+| 加/改接口、鉴权、状态码 | `server.py`（`Handler._dispatch`） |
+| 改文件名复核规则（白名单/appends/扩展名） | `gateway/naming.py`（规则须与 `PixivManager/parser/FileNameParser` 同语义） |
+| 母本字段变化 / inbox 叠加方式 | `gateway/master.py` + `gateway/inbox.py` |
+| pixiv 接口变化（原图 URL/动图帧） | `gateway/pixiv.py` |
+| aria2 参数、RPC | `gateway/aria2.py` |
+| 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
+| 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
+| 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
+
+## 硬约束
+
+1. **母本只读**：`master.json` 与 `pixiv_aliases.json` 只由 `PixivDownloaderScript/tag_sync.py` 写。本服务只往
+   `state/knowledge_inbox.jsonl` 追加，合并手工做。
+2. **文件名入库前必须复核**（`naming.validate`），不允许「客户端给什么名就落什么名」。
+3. **动图只出 gif / APNG(.png)**：PixivManager 扩展名白名单只有 jpg/png/gif/jpeg，mp4/webp 会报错。
+4. **ffmpeg 7+ 语法**：`-fps_mode vfr`，不要写 `-vsync`（本机 ffmpeg 9 已移除该参数）。
+5. **aria2 不是状态源**：已下载清单只认 `state/ledger.json` ∪ `PixivManager/indexes`；不要读 aria2 的下载列表判断库存。
+6. `config/settings.json` 含 cookie，已 gitignore；入库的只有 `settings.example.json`（无敏感值）。
+
+## 高频坑
+
+1. **确认路径解析基准**：`settings.json` 里的相对路径以项目根为基准（`gateway/config.py::_resolve`），
+   不是以配置文件所在目录。
+2. **`filename` 是多页模板**：只给第 0 页名的完整规范名，其余页由 `naming.page_variant` 替换 `_pN`；
+   没有 `_pN` 的多页提交会被拒（`NAME_NO_PAGE_TOKEN`）。
+3. **兜底原名**必须保持 `<id>_p<N>.<ext>` 单段形态：按位置解析下多一段就会被当成作者名。
+4. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
+   `standardTag` 必须在母本白名单里，否则 422（防止造孤儿）。
+5. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。
+6. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
+7. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
+
+## 提交纪律
+
+见工作区根 `AGENTS.md`：改动自洽即提交，尾注 `Aided-By: ZCode+<模型名>`；变更历史交给 git，不落文档。

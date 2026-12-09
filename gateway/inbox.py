@@ -1,0 +1,115 @@
+"""命名知识收件箱：append-only 的 JSONL，母本只由 tag_sync 合并，本服务从不直写 master.json。"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+from . import util
+
+_lock = threading.Lock()
+
+
+class InboxError(Exception):
+    def __init__(self, status: int, code: str, message: str, **extra):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.extra = extra
+
+
+def _path(state_dir: Path) -> Path:
+    return state_dir / "knowledge_inbox.jsonl"
+
+
+def load(state_dir: Path) -> list[dict]:
+    path = _path(state_dir)
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def pending(state_dir: Path) -> list[dict]:
+    return [r for r in load(state_dir) if not r.get("mergedAt")]
+
+
+def add(
+    state_dir: Path,
+    master,
+    master_version: str,
+    pixiv_tag: str,
+    standard_tag: str,
+    category: str,
+    work_id: str = "",
+) -> dict:
+    pixiv_tag = util.s(pixiv_tag)
+    standard_tag = util.s(standard_tag)
+    category = util.s(category) or "characters"
+    if not pixiv_tag or not standard_tag:
+        raise InboxError(422, "MISSING_FIELD", "pixivTag 与 standardTag 都不能为空")
+    if category not in ("works", "characters", "other"):
+        raise InboxError(422, "BAD_CATEGORY", "category 只能是 works/characters/other")
+    if pixiv_tag == standard_tag:
+        raise InboxError(422, "IDENTITY_MAP", "原始 tag 与规范名相同，无需映射")
+
+    if standard_tag not in master.all_tags:
+        raise InboxError(
+            422,
+            "UNKNOWN_STANDARD_TAG",
+            f"规范名「{standard_tag}」不在母本白名单，请先在母本新增该规范名再映射",
+            categoryOptions=sorted(master.options[category])[:20],
+        )
+    if standard_tag not in master.options[category]:
+        raise InboxError(
+            422,
+            "CATEGORY_MISMATCH",
+            f"「{standard_tag}」不在 {category} 分类下",
+            actualCategories=[c for c in ("works", "characters", "other")
+                              if standard_tag in master.options[c]],
+        )
+
+    current = (master.tag_map.get(category) or {}).get(pixiv_tag)
+    if current and current != standard_tag:
+        raise InboxError(
+            409,
+            "MAPPING_CONFLICT",
+            f"「{pixiv_tag}」已映射到「{current}」，本次是「{standard_tag}」；先确认再改",
+            current=current,
+            incoming=standard_tag,
+        )
+
+    with _lock:
+        records = load(state_dir)
+        for r in records:
+            if (r.get("pixivTag") == pixiv_tag and r.get("standardTag") == standard_tag
+                    and r.get("category") == category and not r.get("mergedAt")):
+                return {"accepted": False, "duplicate": True, "record": r,
+                        "pending": len(pending(state_dir))}
+        rec = {
+            "id": (max((r.get("id", 0) for r in records), default=0) + 1),
+            "ts": util.now_iso(),
+            "op": "add",
+            "pixivTag": pixiv_tag,
+            "standardTag": standard_tag,
+            "category": category,
+            "workId": util.s(work_id),
+            "masterVersion": master_version,
+            "mergedAt": None,
+        }
+        path = _path(state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return {"accepted": True, "duplicate": False, "record": rec,
+                "pending": len(pending(state_dir))}

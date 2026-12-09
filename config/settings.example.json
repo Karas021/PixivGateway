@@ -1,0 +1,36 @@
+{
+ "host": "127.0.0.1",
+ "port": 8644,
+ "token": "",
+ "master_path": "../PixivDownloaderScript/tag_sync/master.json",
+ "indexes_dir": "../PixivManager/indexes",
+ "state_dir": "state",
+ "log_dir": "logs",
+ "aria2": {
+  "rpc": "http://127.0.0.1:6800/jsonrpc",
+  "secret": "",
+  "exe": "D:\\Software\\aria2\\aria2c.exe",
+  "referer": "https://www.pixiv.net/",
+  "retry_wait": 2,
+  "max_tries": 5
+ },
+ "ffmpeg": "D:\\Software\\ffmpeg\\bin\\ffmpeg.exe",
+ "pixiv": {
+  "cookie": "",
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+  "proxy": "",
+  "timeout": 20
+ },
+ "libraries": {
+  "ark": "E:\\Pic\\作品,角色,id作者Tag",
+  "tag": "D:\\Airport\\Downloads\\tag"
+ },
+ "default_library": "ark",
+ "ugoira": {
+  "format": "apng",
+  "max_width": 1280,
+  "colors": 256
+ },
+ "request_interval_ms": 800,
+ "download_timeout_sec": 600
+}
