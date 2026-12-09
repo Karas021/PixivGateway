@@ -27,16 +27,20 @@
 
 ## 高频坑
 
-1. **确认路径解析基准**：`settings.json` 里的相对路径以项目根为基准（`gateway/config.py::_resolve`），
+1. **aria2 的 `dir` 必须是绝对路径**：相对路径会按 aria2c 自己的 cwd 解析，文件落到
+   `D:\Software\aria2\state\...` 这种地方（`Aria2.add` 已 `resolve()`，别绕过它）。
+2. **`input-file` 指向不存在的文件会让 aria2c 直接退出**（`errorCode=1 Failed to open the file`），
+   表现为「配置没生效、RPC 连不上」。`ensure_aria2()` 启动前会自动补空文件。
+3. **确认路径解析基准**：`settings.json` 里的相对路径以项目根为基准（`gateway/config.py::_resolve`），
    不是以配置文件所在目录。
-2. **`filename` 是多页模板**：只给第 0 页名的完整规范名，其余页由 `naming.page_variant` 替换 `_pN`；
+4. **`filename` 是多页模板**：只给第 0 页名的完整规范名，其余页由 `naming.page_variant` 替换 `_pN`；
    没有 `_pN` 的多页提交会被拒（`NAME_NO_PAGE_TOKEN`）。
-3. **兜底原名**必须保持 `<id>_p<N>.<ext>` 单段形态：按位置解析下多一段就会被当成作者名。
-4. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
+5. **兜底原名**必须保持 `<id>_p<N>.<ext>` 单段形态：按位置解析下多一段就会被当成作者名。
+6. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
    `standardTag` 必须在母本白名单里，否则 422（防止造孤儿）。
-5. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。
-6. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
-7. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
+7. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。
+8. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
+9. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
 
 ## 提交纪律
 

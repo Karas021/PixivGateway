@@ -10,6 +10,8 @@
   "rpc": "http://127.0.0.1:6800/jsonrpc",
   "secret": "",
   "exe": "D:\\Software\\aria2\\aria2c.exe",
+  "conf": "D:/Software/aria2/conf/aria2.conf",
+  "autostart": true,
   "referer": "https://www.pixiv.net/",
   "retry_wait": 2,
   "max_tries": 5

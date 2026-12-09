@@ -6,12 +6,17 @@
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import sys
+import time
 import traceback
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from gateway import config, inbox, master, storage, util
+from gateway.aria2 import Aria2, Aria2Error
 from gateway.jobs import JobStore
 
 CFG = config.load()
@@ -77,7 +82,13 @@ class Handler(BaseHTTPRequestHandler):
                     "libraries": {k: str(v) for k, v in CFG.libraries.items()},
                 })
             if path == "/api/health" and method == "GET":
-                return _send(self, 200, {"ok": True, "masterVersion": _master_version()})
+                try:
+                    Aria2(CFG).global_stat()
+                    aria2_state = "ready"
+                except Aria2Error:
+                    aria2_state = "down"
+                return _send(self, 200, {"ok": True, "masterVersion": _master_version(),
+                                         "aria2": aria2_state})
             if not self._authorized(query):
                 return _send(self, 401, {"ok": False, "error": {
                     "code": "UNAUTHORIZED", "message": "缺少或错误的 token"}})
@@ -176,6 +187,53 @@ class Handler(BaseHTTPRequestHandler):
         })
 
 
+def _claim_conf_paths(conf: Path) -> None:
+    """aria2 的 input-file 若不存在会直接启动失败（本次故障根因），这里顺手补空文件。"""
+    for line in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = re.match(r"\s*(input-file|save-session)\s*=\s*(.+?)\s*$", line)
+        if not m:
+            continue
+        target = Path(m.group(2))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if m.group(1) == "input-file" and not target.exists():
+            target.touch()
+            util.log(f"补空会话文件：{target}")
+
+
+def ensure_aria2() -> str:
+    """RPC 不可达且允许自启时，带 --conf-path 拉起 aria2c。"""
+    client = Aria2(CFG)
+    try:
+        client.global_stat()
+        return "已在运行"
+    except Aria2Error:
+        pass
+    if not CFG.aria2.get("autostart", True):
+        return "未运行（autostart 关闭）"
+    exe = Path(str(CFG.aria2.get("exe") or ""))
+    conf = Path(str(CFG.aria2.get("conf") or ""))
+    if not exe.exists():
+        return f"启动失败：找不到 aria2c（{exe}）"
+    if conf.exists():
+        _claim_conf_paths(conf)
+        cmd = [str(exe), f"--conf-path={conf}"]
+    else:
+        cmd = [str(exe)]
+        util.log(f"警告：找不到 {conf}，aria2c 将使用内置默认值（不会开 RPC）")
+    subprocess.Popen(
+        cmd, cwd=str(exe.parent), creationflags=0x00000008,  # DETACHED_PROCESS
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    for _ in range(24):
+        time.sleep(0.5)
+        try:
+            client.global_stat()
+            return "已启动" + (f"（--conf-path={conf.name}）" if conf.exists() else "（默认配置）")
+        except Aria2Error:
+            continue
+    return "启动超时：RPC 仍不可用，检查 conf 里 enable-rpc / rpc-secret 与 settings 是否一致"
+
+
 def _master_version() -> str:
     try:
         version, _, _ = master.current(CFG.master_path)
@@ -190,6 +248,7 @@ def main():
     util.log(f"图库：{ {k: str(v) for k, v in CFG.libraries.items()} }")
     if not CFG.pixiv.get("cookie"):
         util.log("提示：pixiv.cookie 为空，R-18 与部分多页原图会 403")
+    util.log(f"aria2：{ensure_aria2()}")
     STORE.start()
     httpd = ThreadingHTTPServer((CFG.host, CFG.port), Handler)
     try:

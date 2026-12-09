@@ -25,6 +25,8 @@ DEFAULTS = {
         "rpc": "http://127.0.0.1:6800/jsonrpc",
         "secret": "",
         "exe": r"D:\Software\aria2\aria2c.exe",
+        "conf": r"D:\Software\aria2\conf\aria2.conf",
+        "autostart": True,
         "referer": "https://www.pixiv.net/",
         "retry_wait": 2,
         "max_tries": 5,

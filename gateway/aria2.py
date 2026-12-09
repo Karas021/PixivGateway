@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 
 class Aria2Error(Exception):
@@ -62,7 +63,11 @@ class Aria2:
         }
 
     def add(self, url: str, directory: str, out: str) -> str:
-        return self._call("aria2.addUri", [[url], self._base_options(directory, out)])
+        # aria2 的 dir 会按自己的 cwd 解析，必须给绝对路径
+        return self._call("aria2.addUri", [[url], self._base_options(str(Path(directory).resolve()), out)])
+
+    def global_stat(self) -> dict:
+        return self._call("aria2.getGlobalStat", [])
 
     def status(self, gid: str) -> dict:
         return self._call(

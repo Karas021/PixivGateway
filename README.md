@@ -5,13 +5,22 @@
 
 ## 启动
 
-前提：aria2c 已在跑（`D:\Software\aria2\run.bat`），且 `config/settings.json` 的 `aria2.secret`
-与 `aria2.conf` 的 `rpc-secret` 一致；ffmpeg 路径同理写真实位置。
+`run.bat` 会把网关（server.py）拉起来，**aria2c 由 server.py 自己带 `--conf-path` 启动**，
+不需要另外点 aria2 的 run.bat。启动顺序：探测 RPC → 不可达且 `aria2.autostart=true` →
+起 `aria2c --conf-path=<aria2.conf>` → 最多等 12 秒确认 RPC 可用。`GET /api/health` 的
+`aria2` 字段会报 `ready` / `down`。
+
+前提：`config/settings.json` 的 `aria2.secret` 与 `aria2.conf` 的 `rpc-secret` 一致；ffmpeg 写真实路径。
 
 ```
-run.bat            # 或 python server.py
+run.bat            # 网关 + aria2c
+python server.py   # 同上（aria2 照样自启）
 python selftest.py # 命名复核自检（规则回归锚点）
 ```
+
+**最常踩的启动失败**：`aria2.conf` 里 `input-file=D:\Software\aria2\session\aria2.session` 指向不存在的文件，
+aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「配置像是没生效、RPC 连不上」。
+网关启动时会自动补这个空文件；手工启动 aria2 时记得先 `type nul > session\aria2.session`。
 
 默认 `http://127.0.0.1:8644`。局域网（平板访问）需把 `config/settings.json` 的 `host` 改成
 `0.0.0.0` 并设置 `token`，脚本侧请求带 `X-Token` 或 `?token=`。
