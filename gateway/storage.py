@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import threading
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from . import util
 
 _lock = threading.Lock()
+_index_cache: dict = {"sig": None, "works": {}, "files": [], "as_of": ""}
 
 
 def _ledger_path(state_dir: Path) -> Path:
@@ -32,18 +34,26 @@ def record(state_dir: Path, work_id: str, pages: list[int], files: list[str]) ->
 
 
 def _index_pages(indexes_dir: Path) -> tuple[dict[str, set[int]], list[str]]:
+    """索引文件可能几十 MB，按 (名字, mtime, size) 缓存，图库没变就不重复解析。"""
+    if not indexes_dir.exists():
+        return {}, []
+    paths = [p for p in sorted(indexes_dir.glob("index_*.json")) if "test" not in p.name.lower()]
+    sig = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
+    with _lock:
+        if _index_cache["sig"] == sig:
+            return _index_cache["works"], _index_cache["files"]
+
     works: dict[str, set[int]] = {}
     used = []
-    if not indexes_dir.exists():
-        return works, used
-    for path in sorted(indexes_dir.glob("index_*.json")):
-        if "test" in path.name.lower():
-            continue
+    as_of = ""
+    for path, (_, mtime_ns, _) in zip(paths, sig):
         try:
             records = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
         used.append(path.name)
+        as_of = max(as_of, datetime.datetime.fromtimestamp(
+            mtime_ns / 1e9).astimezone().isoformat(timespec="seconds"))
         for r in records or []:
             r = r or {}
             wid = util.s(r.get("workId"))
@@ -55,6 +65,9 @@ def _index_pages(indexes_dir: Path) -> tuple[dict[str, set[int]], list[str]]:
                 pages.add(int(page))
             elif r.get("isUgoira"):
                 pages.add(0)
+
+    with _lock:
+        _index_cache.update(sig=sig, works=works, files=used, as_of=as_of)
     return works, used
 
 
@@ -70,15 +83,7 @@ def snapshot(state_dir: Path, indexes_dir: Path) -> dict:
     index_works, used_indexes = _index_pages(indexes_dir)
     for wid, pages in index_works.items():
         merged.setdefault(str(wid), set()).update(pages)
-
-    as_of_candidates = [Path(indexes_dir / n).stat().st_mtime for n in used_indexes] if used_indexes else []
-    if as_of_candidates:
-        import datetime
-
-        latest = max(as_of_candidates)
-        as_of = datetime.datetime.fromtimestamp(latest).astimezone().isoformat(timespec="seconds")
-    else:
-        as_of = util.now_iso()
+    as_of = _index_cache["as_of"] or util.now_iso()
 
     return {
         "asOf": as_of,

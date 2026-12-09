@@ -5,8 +5,12 @@
 
 ## 启动
 
+前提：aria2c 已在跑（`D:\Software\aria2\run.bat`），且 `config/settings.json` 的 `aria2.secret`
+与 `aria2.conf` 的 `rpc-secret` 一致；ffmpeg 路径同理写真实位置。
+
 ```
 run.bat            # 或 python server.py
+python selftest.py # 命名复核自检（规则回归锚点）
 ```
 
 默认 `http://127.0.0.1:8644`。局域网（平板访问）需把 `config/settings.json` 的 `host` 改成
