@@ -31,6 +31,7 @@
         token: '',
         library: '',          // 空 = 用网关的 default_library
         ugoiraFormat: 'apng', // apng | gif（网关只接受这两种）
+        force: false,         // 强制重下/重转（忽略已下载与已存在）
     };
     const UI_DEFAULTS = {
         left: 20,
@@ -414,6 +415,9 @@
                                 <option value="gif">GIF</option>
                             </select>
                         </label>
+                        <label class="pgw-checkline">
+                            <input type="checkbox" data-check="force" /> 强制重下 / 重转（忽略已存在）
+                        </label>
                         <button data-act="save">保存</button>
                     </div>
                 </div>`;
@@ -735,6 +739,9 @@
                     this.root.querySelectorAll('[data-set]').forEach(input => {
                         patch[input.dataset.set] = input.value.trim();
                     });
+                    this.root.querySelectorAll('[data-check]').forEach(input => {
+                        patch[input.dataset.check] = !!input.checked;
+                    });
                     API.save(patch);
                     this.syncSettings();
                     Store.loadMaster(true).then(ok => {
@@ -761,9 +768,13 @@
                 token: API.cfg.token,
                 library: API.cfg.library,
                 ugoiraFormat: API.cfg.ugoiraFormat,
+                force: API.cfg.force,
             };
             this.root.querySelectorAll('[data-set]').forEach(input => {
                 input.value = map[input.dataset.set] || '';
+            });
+            this.root.querySelectorAll('[data-check]').forEach(input => {
+                input.checked = !!map[input.dataset.check];
             });
         }
 
@@ -802,6 +813,7 @@
                 pages: 'all',
             };
             if (API.cfg.library) payload.library = API.cfg.library;
+            if (API.cfg.force) payload.force = true;
             if (this.meta.type === 'ugoira') payload.ugoiraFormat = API.cfg.ugoiraFormat;
 
             this.busy = true;
@@ -1318,6 +1330,8 @@
     .pgw-settings[hidden]{display:none}
     .pgw-settings{border-top:1px solid rgba(255,255,255,.1);padding-top:5px;display:flex;flex-direction:column;gap:4px}
     .pgw-settings label{display:flex;gap:6px;align-items:center;font-size:11px;color:#aaa}
+    .pgw-checkline{justify-content:flex-start;gap:4px!important}
+    .pgw-checkline input{flex:0 0 auto!important;width:12px;height:12px}
     .pgw-settings input,.pgw-settings select{flex:1;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
         border-radius:4px;color:#eee;padding:3px 5px;font-size:11px;outline:none}
     .pgw-settings button{align-self:flex-end;background:rgba(74,158,255,.22);border:1px solid rgba(74,158,255,.5);

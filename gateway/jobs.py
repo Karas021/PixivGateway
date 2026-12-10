@@ -8,16 +8,59 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import traceback
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import naming, storage, util
 from .aria2 import Aria2, Aria2Error
 from .pixiv import Pixiv, PixivError
+
+
+def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+    return (struct.pack(">I", len(payload)) + tag + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+
+
+def _write_apng(path: Path, frames: list, delays: list) -> None:
+    """自己拼 APNG 容器，不用 Pillow 的 save_all。
+
+    原因：Pillow 的 APNG 写入会把「完全相同」的相邻帧合并成「一帧 + 累加延时」，
+    静态停留多的动图会从 133 帧掉到 20 来帧（播放没错，但帧数、逐帧延时都不再是原始值）。
+    这里每帧都写完整的 pal8 帧 + 各自的 fcTL 延时，帧数与原 zip 一致。
+    """
+    first = frames[0]
+    width, height = first.size
+    palette = first.getpalette("RGB") or []
+    palette += [0] * (768 - len(palette))
+
+    out = bytearray(b"\x89PNG\r\n\x1a\n")
+    out += _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0))
+    out += _png_chunk(b"PLTE", bytes(palette[:768]))
+    out += _png_chunk(b"acTL", struct.pack(">II", len(frames), 0))  # 0 = 无限循环
+
+    seq = 0
+    for index, (img, delay) in enumerate(zip(frames, delays)):
+        delay = max(int(delay), 10)
+        fctl = struct.pack(">IIIIIHHBB", seq, width, height, 0, 0, delay, 1000, 0, 0)
+        out += _png_chunk(b"fcTL", fctl)
+        seq += 1
+
+        buf = img.tobytes()
+        raw = b"".join(b"\x00" + buf[y * width:(y + 1) * width] for y in range(height))
+        data = zlib.compress(raw, 9)
+        if index == 0:
+            out += _png_chunk(b"IDAT", data)
+        else:
+            out += _png_chunk(b"fdAT", struct.pack(">I", seq) + data)
+            seq += 1
+    out += _png_chunk(b"IEND", b"")
+    path.write_bytes(bytes(out))
 
 
 class JobStore:
@@ -330,13 +373,7 @@ class JobStore:
                 imgs.append(palette)
             else:
                 imgs.append(im.quantize(palette=palette, dither=Image.NONE))
-        imgs[0].save(
-            out, save_all=True, append_images=imgs[1:],
-            duration=[d for _p, d in frames], loop=0,
-            optimize=True, compress_level=9,
-        )
-        if not out.exists():
-            raise RuntimeError("Pillow 没有产出 APNG")
+        _write_apng(out, imgs, [d for _p, d in frames])
         return out
 
     def _encode_with_ffmpeg(self, frames: list, fmt: str, max_width: int, colors: int,

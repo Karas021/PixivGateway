@@ -62,7 +62,9 @@
 15. **改名**：`_run_illust`/`_run_ugoira` 里，带 `filename` 且图库中同 workId+同页已有其他文件名时走 `rename`
     （→ `renamed`），改完调 `storage.rename_recorded` 同步 ledger；不带 `filename` 时永不走改名，避免把规范名改成兜底名；
     目标已存在则记 `error` 不覆盖；扩展名不同不尝试改名。
-16. **动图转码**：APNG 走 Pillow（全局调色板，`dither=NONE` 体积优先）；ffmpeg 只用于 gif 与 Pillow 缺失时的回退。
+16. **动图转码**：APNG 用 Pillow 量化 + **自写容器** `_write_apng`（每帧 fcTL/fdAT）。
+    **不要退回 `save_all`**：它会把相同相邻帧合并（133→22 帧），帧数与延时都不是原值。
+    ffmpeg 只用于 gif 与 Pillow 缺失时的回退。
     ffmpeg 的 apng 编码器只出 rgba——`paletteuse` 的 pal8 会被还原，量化白做。`-fps_mode` 必须 `passthrough`
     （`vfr` 会丢帧）。`ugoira.max_width` 只缩不放。
 17. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），

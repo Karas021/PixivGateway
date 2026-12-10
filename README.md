@@ -66,6 +66,7 @@ UI 结构照旧脚本，只是数据与下载都改走网关：
 - **清空**：头部「全部清空」清掉所有选中；换到另一个作品时角色选中一律清空（以前做成开关，关着会留下
   看不见的选中，容易误发）。分类标题会显示已选数（如「角色 3」）。
 - **折叠**：头部「折叠/展开」按钮收起面板正文，移动端可以先藏起来。
+- **强制重下**：设置里有「强制重下 / 重转（忽略已存在）」，用于把已经下过的动图按新参数重新转码。
 - **角色区**：显示当前作品的成员；没有所属作品的角色统一收进「未分类」——作品列表最前面那个虚线标签
   （仅切换视图，不会进文件名）。具体作品视图不再掺入无归属角色，避免干扰。
 - **预览**：只读文件名（可换行，最多约 3 行，超出在框内滚动）+ 可拖拽排序的标签行（自动换行）。
@@ -110,8 +111,9 @@ UI 结构照旧脚本，只是数据与下载都改走网关：
    动图走 `ugoira_meta` 拿 zip 与逐帧延时。
 2. aria2 JSON-RPC `addUri`（`Referer`/`UA`/`Cookie` 头由服务注入；`auto-file-renaming=false`、
    `allow-overwrite=false`），本服务轮询 `tellStatus`。
-3. 动图：zip 下到 `state/tmp/`，解压 → **APNG 用 Pillow 走真调色板**（首帧生成全局调色板，其余帧映射，
-   逐帧延时按 `ugoira_meta` 原样）；没装 Pillow 才回退 ffmpeg。gif 仍用 ffmpeg 的 palettegen/paletteuse。
+3. 动图：zip 下到 `state/tmp/`，解压 → **APNG 用 Pillow 量化 + 自写 APNG 容器**（首帧生成全局调色板，
+   其余帧映射；每帧单独写 fcTL/fdAT，帧数与逐帧延时都按 `ugoira_meta` 原样）；没装 Pillow 才回退 ffmpeg。
+   gif 仍用 ffmpeg 的 palettegen/paletteuse。
    **不要出 mp4/webp**：PixivManager 的扩展名白名单只有 `jpg/png/gif/jpeg`，会判 `ERROR_INVALID_FILE_EXTENSION`。
 4. 成功即写 `state/ledger.json`，库存接口立即可见（不依赖 PixivManager 扫描）。
 5. **改名**：提交时带了 `filename`，而图库里这个作品已有文件但名字不同 → 直接按新名改名（任务里显示 `renamed`），
@@ -127,10 +129,14 @@ ffmpeg 需 7+ 语法（旧 `-vsync` 已移除）。**用 `-fps_mode passthrough`
 | 方案 | 体积 | 帧数 | 耗时 |
 |---|---|---|---|
 | 旧：放大到 1280 + ffmpeg APNG(rgba) | 137 MB | 121 | ~90 s |
-| 新：原尺寸 + Pillow APNG(调色板) | 24.9 MB | 133 | 3.6 s |
+| 新：原尺寸 + 调色板 + 自写 APNG 容器 | 25.1 MB | 133 | 4.7 s |
 
 ffmpeg 的 apng 编码器只写 rgba，`paletteuse` 出来的 pal8 会被还原成 rgba，所以量化在 ffmpeg 路线上没有收益；
-真要小就必须走 Pillow（Pillow 是可选依赖，缺了自动回退，体积大数倍）。
+真要小就必须走 Pillow（可选依赖，缺了自动回退，体积大数倍）。
+
+**坑**：Pillow 的 `save_all` 会把「完全相同」的相邻帧合并成一帧并累加延时——静态停留多的动图会从 133 帧掉到
+20 来帧（播放没问题，但帧数/逐帧延时不再是原值）。所以只借 Pillow 做量化，APNG 容器自己拼（`_write_apng`），
+每帧都写完整帧 + 自己的延时。
 
 **代理**：直连不通常见，`pixiv.proxy` 供 ajax 用，`aria2.proxy` 供图片下载用（会同时下发
 `all-proxy` / `http-proxy` / `https-proxy`；只给 `all-proxy` 会被环境变量里的 `HTTP_PROXY` 顶掉）。
