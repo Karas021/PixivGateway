@@ -48,6 +48,28 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
   不会碰正式 `state/` 与图库；`test/master.json`、`test/state/`、`test/downloads/`、`test/logs/` 都 gitignore。
 - 启动日志第一行会打 `profile=test|prod`；`test/indexes` 为空时库存只来自 ledger。
 
+## 油猴面板（`PixivGatewayPanel.js`）
+
+合并旧的两个脚本（`PixivFileNameEditor.js` + `PixivDownloaderScript.js`）成一个，装到 Tampermonkey 即可：
+
+- **白名单从接口取**：启动时 `GET /api/master`，缓存进 `GM_setValue`；网关不可用时退回上次缓存并打红点。
+  没有内嵌 `DEFAULT_DATA`。
+- **不自己下载**：面板上的动作是 `POST /api/jobs`（workId + 规范文件名 + library/ugoiraFormat），
+  之后轮询 `GET /api/jobs/{id}` 显示逐页进度；422 时把服务端的 `errors` / `suggested` 直接摆出来，
+  一键「用建议名发送」。
+- **元数据读同源 ajax**：`/ajax/illust/<id>`（浏览器自己的登录态），作者/页数/类型/tags 都比 DOM 猜可靠；
+  扩展名取 `/pages` 里的原图后缀。
+- 文件名按 `作品,角色…,作者ID,作者名,作品ID_p0.ext` 组装，`appends` 自动补齐并排到 key 前；
+  作者名缺失时连作者ID一起省掉（只留 ID 会被按位置解析当作者名）。
+- 其余：tag 搜索 + 分类 tab（角色按已选作品过滤）、缩略图「已下」角标（`GET /api/storage`，缓存 10 分钟）、
+  面板位置/设置持久化、`window.__pgw` 可在控制台调试。
+- 平板/局域网：把 `API_DEFAULTS.base` 改成 `http://<PC内网IP>:8644`，并在文件头 `@connect` 加该 IP；
+  网关侧 `host` 改 `0.0.0.0`、设 `token`。
+
+初版没做：分页选择（现在固定 `pages:"all"`）、映射增删的界面（走 `POST /api/naming` 需自己调）、
+离线提交队列（网关没开时提交会直接报错）。
+
+
 ## 端点
 
 | 端点 | 说明 |

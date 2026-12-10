@@ -14,6 +14,7 @@
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
+| 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验） |
 
 ## 硬约束
 
@@ -24,6 +25,8 @@
 4. **ffmpeg 7+ 语法**：`-fps_mode vfr`，不要写 `-vsync`（本机 ffmpeg 9 已移除该参数）。
 5. **aria2 不是状态源**：已下载清单只认 `state/ledger.json` ∪ `PixivManager/indexes`；不要读 aria2 的下载列表判断库存。
 6. `config/settings.json` 含 cookie，已 gitignore；入库的只有 `settings.example.json`（无敏感值）。
+7. **油猴面板不自己下载、也不内嵌白名单**：`PixivGatewayPanel.js` 只做「从 `/api/master` 拿数据 + 组装文件名 +
+   `POST /api/jobs`」，落盘与动图转码都在服务端；改文件名规则时服务端 `naming.validate` 必须同步，否则面板能拼出被拒的名字。
 
 ## 高频坑
 
