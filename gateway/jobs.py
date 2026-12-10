@@ -212,7 +212,6 @@ class JobStore:
 
         existing = self._existing_pages()
         done_wid = existing.get(job["workId"], set())
-        verified = self._verified_pages(job["workId"])
         on_disk = self._library_files(library, job["workId"])
 
         plan = []
@@ -235,12 +234,8 @@ class JobStore:
                   and not job["force"]):
                 # 同作品同页已有文件，但名字不同：视为「上次名字给错了」，直接改名而不是重下
                 state, rename_from = "rename", on_disk[page]
-            elif page in on_disk or page in verified:
+            elif page in done_wid and not job["force"]:
                 state = "skipped_downloaded"
-            if state == "pending" and page in done_wid:
-                # 台账说下过，但图库里找不到文件（被删/被移走）→ 自愈：抹掉记录后重新下
-                storage.forget_pages(self.cfg.state_dir, job["workId"], [page])
-                util.log(f"{job['workId']} p{page} 台账有记录但文件不在图库，按未下载处理")
             plan.append({"page": page, "name": name, "url": item["url"],
                          "gid": None, "state": state, "error": None,
                          "from": rename_from})
@@ -476,18 +471,6 @@ class JobStore:
         except OSError:
             return {}
         return out
-
-    def _verified_pages(self, work_id: str) -> set[int]:
-        """台账里记了、且文件确实还躺在任一图库里的页。文件被删/移走的不算。"""
-        entry = storage.load_ledger(self.cfg.state_dir).get(str(work_id)) or {}
-        pages: set[int] = set()
-        for name in entry.get("files") or []:
-            page = storage._page_from_name(name, work_id)
-            if page is None:
-                continue
-            if any((lib / name).exists() for lib in self.cfg.libraries.values()):
-                pages.add(page)
-        return pages
 
     def _existing_pages(self) -> dict[str, set[int]]:
         snap = storage.snapshot(self.cfg.state_dir, self.cfg.index_paths)

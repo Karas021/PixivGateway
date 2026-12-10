@@ -53,8 +53,8 @@
    时 409 `PENDING_CONFLICT`（两条冲突映射同时待合并，合并时谁赢说不清）。
 10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。`index_paths` 接受 str/list，
     目录自动展开 `index_*.json`（跳过 test*），文件直接用；改这里别忘了 `_expand_index_paths`。
-11. **删图自愈**：`_verified_pages` 只认「台账有记录且文件在任一图库里」；台账有但文件没了 → `forget_pages`
-    抹掉记录并重新下载。故意不删全库扫描，几万条会慢。
+11. **库存不要加磁盘校验**：`/api/storage` 只读台账 + 索引，删了图仍然显示已下载。曾经做过「提交时校验文件在不在、
+    不在就重下」，会让机械盘反复启停，已被明确否决（commit 9dabc15 的相关逻辑已撤回）。要补下用 `force: true`。
 12. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
 13. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
 14. **文件名段位固定**：`AI作图 → 原创 → 其他 → 作品 → 官方 → 角色`（`bandOf`）。`官方` 属 other 但排作品后；

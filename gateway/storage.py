@@ -33,36 +33,6 @@ def record(state_dir: Path, work_id: str, pages: list[int], files: list[str]) ->
         return entry
 
 
-def _page_from_name(name: str, work_id: str) -> int | None:
-    import re
-
-    wid = re.escape(str(work_id))
-    m = re.search(rf"(?:^|,){wid}_p(\d+)\.[^.]+$", name)
-    if m:
-        return int(m.group(1))
-    if re.search(rf"(?:^|,){wid}_ugoira\.[^.]+$", name):
-        return 0
-    return None
-
-
-def forget_pages(state_dir: Path, work_id: str, pages: list[int]) -> None:
-    """台账里记着「下过」，但图库里的文件已经不在了：把这几页从台账抹掉，避免一直跳过。"""
-    drop = {int(p) for p in pages}
-    if not drop:
-        return
-    with _lock:
-        data = load_ledger(state_dir)
-        entry = data.get(str(work_id))
-        if not entry:
-            return
-        entry["pages"] = [p for p in (entry.get("pages") or []) if int(p) not in drop]
-        entry["files"] = [f for f in (entry.get("files") or [])
-                          if _page_from_name(f, work_id) not in drop]
-        if not entry["pages"] and not entry["files"]:
-            data.pop(str(work_id), None)
-        util.write_json(_ledger_path(state_dir), data)
-
-
 def rename_recorded(state_dir: Path, work_id: str, old_name: str, new_name: str) -> None:
     """改名后同步 ledger 里记录的文件名（旧名移除，新名补上）。"""
     with _lock:
