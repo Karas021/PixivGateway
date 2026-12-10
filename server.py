@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
         _send(self, 200, {"ok": True, **out})
 
     def _storage(self):
-        snap = storage.snapshot(CFG.state_dir, CFG.indexes_dir)
+        snap = storage.snapshot(CFG.state_dir, CFG.index_paths)
         _send(self, 200, {"ok": True, **snap}, {
             "Cache-Control": "no-cache",
             "X-Storage-As-Of": snap["asOf"],
@@ -268,6 +268,16 @@ def main():
     util.log(f"PixivGateway 启动 http://{CFG.host}:{CFG.port}（profile={CFG.profile}）")
     util.log(f"母本：{CFG.master_path}")
     util.log(f"图库：{ {k: str(v) for k, v in CFG.libraries.items()} }")
+    util.log(f"旧索引：{', '.join(str(p) for p in CFG.index_paths) or '（无）'}")
+    util.log("接口：")
+    for line in ("GET  /api/master        母本 + 未合并映射",
+                 "POST /api/jobs          提交下载（workId + 规范文件名）",
+                 "GET  /api/jobs/{id}     任务状态",
+                 "GET  /api/jobs          最近任务",
+                 "POST /api/naming        写入映射收件箱（仅 add）",
+                 "GET  /api/storage       库存（ledger + 旧索引）",
+                 "GET  /api/health        存活探针"):
+        util.log("  " + line)
     if not CFG.pixiv.get("cookie"):
         util.log("提示：pixiv.cookie 为空，R-18 与部分多页原图会 403")
     util.log(f"aria2：{ensure_aria2()}")

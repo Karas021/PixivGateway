@@ -6,28 +6,34 @@
  "profiles": {
   "test": {
    "master_path": "test/master.json",
-   "indexes_dir": "test/indexes",
    "state_dir": "test/state",
    "log_dir": "test/logs",
    "libraries": {
     "test": "test/downloads"
    },
-   "default_library": "test"
+   "default_library": "test",
+   "index_paths": []
   },
   "prod": {
    "master_path": "../PixivDownloaderScript/tag_sync/master.json",
-   "indexes_dir": "../PixivManager/indexes",
    "state_dir": "state",
    "log_dir": "logs",
    "libraries": {
     "ark": "E:/Pic/作品,角色,id作者Tag",
     "tag": "D:/Airport/Downloads/tag"
    },
-   "default_library": "ark"
+   "default_library": "ark",
+   "index_paths": [
+    "../PixivManager/indexes/index_Ark_作品,角色,id作者Tag.json",
+    "../PixivManager/indexes/index_tag.json"
+   ]
   }
  },
  "master_path": "../PixivDownloaderScript/tag_sync/master.json",
- "indexes_dir": "../PixivManager/indexes",
+ "index_paths": [
+  "../PixivManager/indexes/index_Ark_作品,角色,id作者Tag.json",
+  "../PixivManager/indexes/index_tag.json"
+ ],
  "state_dir": "state",
  "log_dir": "logs",
  "aria2": {

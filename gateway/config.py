@@ -18,7 +18,7 @@ DEFAULTS = {
     "port": 8644,
     "token": "",
     "master_path": "../PixivDownloaderScript/tag_sync/master.json",
-    "indexes_dir": "../PixivManager/indexes",
+    "index_paths": "../PixivManager/indexes",
     "state_dir": "state",
     "log_dir": "logs",
     "aria2": {
@@ -73,7 +73,11 @@ class Config:
         self.port = int(raw.get("port") or 8644)
         self.token = str(raw.get("token") or "")
         self.master_path = _resolve(raw["master_path"])
-        self.indexes_dir = _resolve(raw["indexes_dir"])
+        # index_paths 可以是单个路径、目录或数组：目录按 index_*.json 展开，文件直接读
+        raw_paths = raw.get("index_paths", raw.get("indexes_dir"))
+        if isinstance(raw_paths, str):
+            raw_paths = [raw_paths]
+        self.index_paths = [_resolve(str(p)) for p in (raw_paths or []) if str(p).strip()]
         self.state_dir = _resolve(raw["state_dir"])
         self.log_dir = _resolve(raw["log_dir"])
         self.aria2 = raw["aria2"]

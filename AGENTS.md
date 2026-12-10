@@ -51,23 +51,26 @@
 9. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
    `standardTag` 必须在母本白名单里，否则 422（防止造孤儿）；同一 `pixivTag` 已有**别的**待合并项
    时 409 `PENDING_CONFLICT`（两条冲突映射同时待合并，合并时谁赢说不清）。
-10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。
-11. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
-12. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
-13. **文件名段位固定**：`AI作图 → 原创 → 其他 → 作品 → 官方 → 角色`（`bandOf`）。`官方` 属 other 但排作品后；
+10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。`index_paths` 接受 str/list，
+    目录自动展开 `index_*.json`（跳过 test*），文件直接用；改这里别忘了 `_expand_index_paths`。
+11. **删图自愈**：`_verified_pages` 只认「台账有记录且文件在任一图库里」；台账有但文件没了 → `forget_pages`
+    抹掉记录并重新下载。故意不删全库扫描，几万条会慢。
+12. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
+13. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
+14. **文件名段位固定**：`AI作图 → 原创 → 其他 → 作品 → 官方 → 角色`（`bandOf`）。`官方` 属 other 但排作品后；
     只允许同段位拖拽换位。同段位按次数插入只在「选中那一刻」发生（`Naming.add`），`normalize` 是稳定排序，
     不要改成每次渲染重排，否则会打乱手动顺序。
-14. **面板尺寸**：`ui.rowHeights` 存四栏高度，`snapRows()` 对齐整行（`CHIP_H`/`CHIP_GAP`/`CONTENT_PAD` 与 CSS 必须同步改）；
+15. **面板尺寸**：`ui.rowHeights` 存四栏高度，`snapRows()` 对齐整行（`CHIP_H`/`CHIP_GAP`/`CONTENT_PAD` 与 CSS 必须同步改）；
     分隔条只改上方一栏，`LABEL_MIN` 保证左侧按钮不被裁掉；边框手柄在 `.pgw-resize-*`。
-15. **改名**：`_run_illust`/`_run_ugoira` 里，带 `filename` 且图库中同 workId+同页已有其他文件名时走 `rename`
+16. **改名**：`_run_illust`/`_run_ugoira` 里，带 `filename` 且图库中同 workId+同页已有其他文件名时走 `rename`
     （→ `renamed`），改完调 `storage.rename_recorded` 同步 ledger；不带 `filename` 时永不走改名，避免把规范名改成兜底名；
     目标已存在则记 `error` 不覆盖；扩展名不同不尝试改名。
-16. **动图转码**：APNG 用 Pillow 量化 + **自写容器** `_write_apng`（每帧 fcTL/fdAT）。
+17. **动图转码**：APNG 用 Pillow 量化 + **自写容器** `_write_apng`（每帧 fcTL/fdAT）。
     **不要退回 `save_all`**：它会把相同相邻帧合并（133→22 帧），帧数与延时都不是原值。
     ffmpeg 只用于 gif 与 Pillow 缺失时的回退。
     ffmpeg 的 apng 编码器只出 rgba——`paletteuse` 的 pal8 会被还原，量化白做。`-fps_mode` 必须 `passthrough`
     （`vfr` 会丢帧）。`ugoira.max_width` 只缩不放。
-17. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
+18. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
     不能进文件名、不能参与选中；具体作品视图只列该作品成员。
 
 ## 提交纪律

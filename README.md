@@ -33,11 +33,13 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
 ```json
 "profile": "test",
 "profiles": {
-  "test": {"master_path": "test/master.json", "indexes_dir": "test/indexes",
+  "test": {"master_path": "test/master.json", "index_paths": [],
            "state_dir": "test/state", "log_dir": "test/logs",
            "libraries": {"test": "test/downloads"}, "default_library": "test"},
   "prod": {"master_path": "../PixivDownloaderScript/tag_sync/master.json",
-           "indexes_dir": "../PixivManager/indexes", "state_dir": "state", "log_dir": "logs",
+           "index_paths": ["../PixivManager/indexes/index_Ark_作品,角色,id作者Tag.json",
+                           "../PixivManager/indexes/index_tag.json"],
+           "state_dir": "state", "log_dir": "logs",
            "libraries": {"ark": "E:\\Pic\\作品,角色,id作者Tag", "tag": "D:\\Airport\\Downloads\\tag"},
            "default_library": "ark"}
 }
@@ -46,7 +48,7 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
 - 切正式：把 `"profile"` 改成 `"prod"`，或启动时 `--profile prod`（优先级最高）。
 - 测试态的一切产物（母本副本、下载图、jobs/ledger/inbox、日志）都在 `test/` 下，
   不会碰正式 `state/` 与图库；`test/master.json`、`test/state/`、`test/downloads/`、`test/logs/` 都 gitignore。
-- 启动日志第一行会打 `profile=test|prod`；`test/indexes` 为空时库存只来自 ledger。
+- 启动日志第一行会打 `profile=test|prod`，随后打印接口清单（不再自动开浏览器）；`index_paths` 为空时库存只来自 ledger。
 
 ## 油猴面板（`PixivGatewayPanel.js`）
 
@@ -142,6 +144,19 @@ ffmpeg 的 apng 编码器只写 rgba，`paletteuse` 出来的 pal8 会被还原�
 `all-proxy` / `http-proxy` / `https-proxy`；只给 `all-proxy` 会被环境变量里的 `HTTP_PROXY` 顶掉）。
 
 
+## 旧索引与「删图」行为
+
+`index_paths` 可以是单个路径、目录（自动展开 `index_*.json`，跳过 `test*`）或数组。当前指向
+`index_Ark_作品,角色,id作者Tag.json` 与 `index_tag.json`，两个文件的库存会合并进 `/api/storage`。
+
+**下过又删图怎么办**：不做全库扫描（几万条会很慢）。只在**再次提交这个作品**时做一次校验——台账记着
+「下过」但图库里找不到对应文件（名字对不上、或文件没了），就把这几页从台账抹掉并重新下载；文件还在就照常
+跳过。所以：
+
+- 故意删掉的图：你不重新提交这个作品，就永远不会被重新下载；`/api/storage` 里它会显示到第一次重新提交为止。
+- 误删的图：打开那个作品重新发一次，就会自动补下，不需要手工清台账。
+- 如果文件被移到了别的图库（`libraries` 里配的任一目录），校验会按文件名找得到，不会误判为缺失。
+
 ## 写入口纪律
 
 `master.json` 由本服务**只读**。面板刷图时新增的映射只落 `state/knowledge_inbox.jsonl`，
@@ -170,7 +185,7 @@ gateway/master.py     母本读取与 inbox 叠加（只读）
 gateway/pixiv.py      ajax 元数据/多页/动图
 gateway/aria2.py      JSON-RPC 客户端
 gateway/jobs.py       任务队列、轮询、动图转码、落库记账
-gateway/storage.py    ledger ∪ 索引库存视图
+gateway/storage.py    ledger ∪ 旧索引的库存视图（`index_paths` 支持单路径/目录/数组）
 gateway/inbox.py      命名知识收件箱（append-only）
 config/settings.json  本机配置（gitignore；样例见 settings.example.json）
 ```
