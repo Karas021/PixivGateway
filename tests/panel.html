@@ -147,7 +147,7 @@
       }, 200);
     };
     const report = () => {
-      document.title = 'NAME=' + document.querySelector('[data-role=name]').value;
+      document.title = 'NAME=' + document.querySelector('[data-role=name]').textContent;
     };
     const reportRows = () => {
       const rows = [...document.querySelectorAll('[data-row]')].map(r => r.dataset.row + ':' + r.style.height);
@@ -166,6 +166,35 @@
         dragBy(document.querySelector('.pgw-splitter'), dy, 0);
         setTimeout(reportRows, 120);
       }, 900);
+      return;
+    }
+    if (location.hash.includes('many=1')) {
+      const names = ['AI作图','原创','官方','碧蓝档案','碧蓝航线','鸣潮','NIKKE','原神','崩坏星穹铁道','绝区零','舰队Collection','明日方舟','Vtuber','hololive'];
+      let i = 0;
+      const step = () => {
+        if (i >= names.length) {
+          setTimeout(() => {
+            if (location.hash.includes('debug=1')) {
+              const d = document.querySelector('[data-role=drag]');
+              const c = d.parentElement;
+              const r = d.getBoundingClientRect();
+              document.title = 'DEBUG dragH=' + Math.round(r.height) + ' top=' + Math.round(r.top)
+                + ' contentH=' + Math.round(c.getBoundingClientRect().height)
+                + ' scrollH=' + c.scrollHeight + ' items=' + d.querySelectorAll('.pgw-drag-item').length
+                + ' nameH=' + Math.round(document.querySelector('[data-role=name]').getBoundingClientRect().height);
+            } else {
+              report();
+            }
+          }, 200);
+          return;
+        }
+        const n = names[i++];
+        const chip = [...document.querySelectorAll('.pgw-chip, .pgw-tab')]
+          .find(x => (x.querySelector('.pgw-chip-name, .pgw-tab-name') || x).textContent.trim() === n);
+        if (chip) chip.click();
+        setTimeout(step, 100);
+      };
+      step();
       return;
     }
     if (location.hash.includes('tall=')) {

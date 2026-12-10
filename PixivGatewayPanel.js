@@ -38,7 +38,7 @@
         width: 440,
         collapsed: false,
         lockMode: true,      // 作品锁定：点标签即换页并选中
-        autoClear: false,    // 换作品时自动清空角色选中
+        autoClear: true,     // 换作品时自动清空角色选中（默认开）
         rowHeights: null,    // 各栏高度，null=用默认值
     };
     const POLL_INTERVAL = 1500;
@@ -772,7 +772,8 @@
         }
 
         copyName() {
-            const name = Naming.filename(this.meta);
+            const box = $('[data-role=name]', this.root);
+            const name = (box && box.textContent) || Naming.filename(this.meta);
             if (!name) return;
             const done = () => this.setStatus('已复制文件名', 'ok');
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -920,7 +921,10 @@
             const row = el('div', 'pgw-row');
             row.dataset.row = cat;
             const label = el('div', 'pgw-label');
-            label.appendChild(el('div', 'pgw-label-title', CAT_LABEL[cat]));
+            const picked = Naming.order.filter(x => x.cat === cat).length;
+            const title = el('div', 'pgw-label-title', CAT_LABEL[cat]);
+            if (picked) title.appendChild(el('span', 'pgw-label-count', String(picked)));
+            label.appendChild(title);
 
             const tools = el('div', 'pgw-tools');
             const clear = el('button', 'pgw-tool', '×');
@@ -984,6 +988,9 @@
                 }
             }
             if (this.search) tags = tags.filter(t => t.toLowerCase().includes(this.search));
+            const seq = new Map(tags.map((t, i) => [t, i]));
+            tags.sort((a, b) => (Store.countOf(cat, b) - Store.countOf(cat, a))
+                || (seq.get(a) - seq.get(b)));
             if (!tags.length) {
                 let hint = '没有匹配项';
                 if (cat === 'characters') {
@@ -1068,12 +1075,10 @@
             row.appendChild(label);
 
             const content = el('div', 'pgw-content pgw-preview');
-            const input = el('input', 'pgw-input');
-            input.readOnly = true;
-            input.value = Naming.filename(this.meta) || '';
-            input.placeholder = '暂无选中项';
-            input.setAttribute('data-role', 'name');
-            content.appendChild(input);
+            const name = el('div', 'pgw-name-box', Naming.filename(this.meta) || '');
+            name.setAttribute('data-role', 'name');
+            if (!Naming.filename(this.meta)) name.classList.add('pgw-name-empty');
+            content.appendChild(name);
             content.appendChild(this.buildDragRow());
             row.appendChild(content);
             return row;
@@ -1139,7 +1144,7 @@
             const job = this.job;
             if (!job) return;
             const stateLabel = { queued: '排队', running: '下载中', done: '完成', partial: '部分完成', failed: '失败' };
-            const mark = { pending: '·', downloading: '↓', complete: '✓', converting: '转', skipped_exists: '已存在', skipped_downloaded: '已下载', error: '×', timeout: '⌛' };
+            const mark = { pending: '·', downloading: '↓', complete: '✓', converting: '转', renamed: '改', skipped_exists: '已存在', skipped_downloaded: '已下载', error: '×', timeout: '⌛' };
             const parts = (job.plan || []).map(p => `${mark[p.state] || p.state} p${p.page}`);
             let text = (stateLabel[job.state] || job.state) + (parts.length ? '  ' + parts.join(' ') : '');
             if (job.error) text += '  ' + job.error;
@@ -1259,7 +1264,8 @@
     .pgw-splitter:hover::after{background:rgba(140,200,255,.9)}
     .pgw-label{width:56px;flex:0 0 56px;padding:5px 3px;display:flex;flex-direction:column;align-items:center;gap:4px;
         background:rgba(0,0,0,.18);border-right:1px solid rgba(255,255,255,.1)}
-    .pgw-label-title{font-size:11px;color:#ccc;font-weight:600;letter-spacing:.5px}
+    .pgw-label-title{font-size:11px;color:#ccc;font-weight:600;letter-spacing:.5px;white-space:nowrap}
+    .pgw-label-count{margin-left:3px;color:#7ed37e;font-weight:400}
     .pgw-tools{display:flex;flex-direction:column;gap:4px}
     .pgw-tool{width:21px;height:21px;border-radius:50%;border:1px solid rgba(74,158,255,.55);
         background:rgba(74,158,255,.14);color:#9fcdf5;font-size:11px;line-height:1;cursor:pointer;padding:0}
@@ -1279,19 +1285,22 @@
         background:rgba(255,255,255,.12);color:#c8c8c8;font-size:10px;padding:0 3px}
     .pgw-chip.on .pgw-num{background:rgba(255,255,255,.2);color:#fff}
     .pgw-tab{padding-right:3px}
-    .pgw-circle{flex:0 0 auto;width:17px;height:17px;line-height:15px;text-align:center;border-radius:50%;
-        border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.25);color:#cfcfcf;font-size:10px;
-        cursor:pointer;margin-left:2px}
+    .pgw-circle{flex:0 0 auto;min-width:17px;height:17px;line-height:15px;text-align:center;
+        border-radius:9px;border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.25);
+        color:#cfcfcf;font-size:10px;cursor:pointer;margin-left:2px;padding:0 4px}
     .pgw-circle:hover{border-color:#9cd2ff;color:#fff}
     .pgw-circle.on{background:rgba(45,125,45,.9);border-color:rgba(160,240,160,.8);color:#fff}
     .pgw-tab.active-page{box-shadow:inset 0 0 0 1px rgba(74,158,255,.75)}
     .pgw-tab-uncat{border-style:dashed;color:#c8c8c8}
     .pgw-empty{color:#777;font-size:11px;padding:2px}
     .pgw-scope{flex:0 0 100%;color:#7f9db8;font-size:10px;padding:0 1px 1px}
-    .pgw-preview{flex-direction:column;align-items:stretch;gap:4px;overflow-y:auto;overflow-x:hidden}
-    .pgw-input{width:100%;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.12);border-radius:4px;
-        color:#9fe0a0;font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:3px 5px;outline:none}
-    .pgw-drag{display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-height:20px}
+    .pgw-preview{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;overflow-y:auto;overflow-x:hidden}
+    .pgw-name-box{flex:0 0 auto;width:100%;max-height:58px;overflow-y:auto;overflow-x:hidden;
+        background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.12);border-radius:4px;
+        color:#9fe0a0;font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:3px 5px;min-height:22px;
+        white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;user-select:text;cursor:text}
+    .pgw-name-empty{color:#777}
+    .pgw-drag{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-height:20px}
     .pgw-drag-item{display:inline-flex;align-items:center;gap:2px;height:21px;padding:0 2px 0 6px;
         border-radius:4px;border:1px solid rgba(120,200,255,.35);background:rgba(74,158,255,.14);
         color:#cfe6ff;font-size:11px;cursor:grab;user-select:none;max-width:100%;
@@ -1320,11 +1329,12 @@
         color:#cfe6ff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px}
     .pgw-badge{position:absolute;top:2px;left:2px;background:rgba(45,125,45,.92);color:#fff;font-size:10px;
         padding:0 4px;border-radius:3px;pointer-events:none;line-height:15px}
-    .pgw-content::-webkit-scrollbar,.pgw-preview::-webkit-scrollbar,.pgw-body::-webkit-scrollbar{width:8px;height:0}
+    .pgw-content::-webkit-scrollbar,.pgw-preview::-webkit-scrollbar,.pgw-body::-webkit-scrollbar,
+    .pgw-name-box::-webkit-scrollbar{width:8px;height:0}
     .pgw-content::-webkit-scrollbar-track,.pgw-preview::-webkit-scrollbar-track,
-    .pgw-body::-webkit-scrollbar-track{background:transparent}
+    .pgw-body::-webkit-scrollbar-track,.pgw-name-box::-webkit-scrollbar-track{background:transparent}
     .pgw-content::-webkit-scrollbar-thumb,.pgw-preview::-webkit-scrollbar-thumb,
-    .pgw-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}
+    .pgw-body::-webkit-scrollbar-thumb,.pgw-name-box::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}
     .pgw-content::-webkit-scrollbar-thumb:hover,.pgw-preview::-webkit-scrollbar-thumb:hover,
     .pgw-body::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
     `;

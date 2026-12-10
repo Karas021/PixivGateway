@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -168,6 +169,7 @@ class JobStore:
 
         existing = self._existing_pages()
         done_wid = existing.get(job["workId"], set())
+        on_disk = self._library_files(library, job["workId"])
 
         plan = []
         for item in wanted:
@@ -182,17 +184,38 @@ class JobStore:
             else:
                 name = naming.fallback_name(job["workId"], page, item["ext"])
             target = library / name
-            state = "pending"
+            state, rename_from = "pending", None
             if target.exists() and not job["force"]:
                 state = "skipped_exists"
+            elif (job["filename"] and page in on_disk and on_disk[page] != name
+                  and not job["force"]):
+                # 同作品同页已有文件，但名字不同：视为「上次名字给错了」，直接改名而不是重下
+                state, rename_from = "rename", on_disk[page]
             elif page in done_wid and not job["force"]:
                 state = "skipped_downloaded"
             plan.append({"page": page, "name": name, "url": item["url"],
-                         "gid": None, "state": state, "error": None})
+                         "gid": None, "state": state, "error": None,
+                         "from": rename_from})
+
+        for item in plan:
+            if item["state"] != "rename":
+                continue
+            src, dst = library / item["from"], library / item["name"]
+            if dst.exists():
+                item["state"], item["error"] = "error", "目标文件名已存在，未改名"
+                continue
+            try:
+                src.rename(dst)
+                item["state"] = "renamed"
+                storage.rename_recorded(self.cfg.state_dir, job["workId"],
+                                        item["from"], item["name"])
+            except OSError as e:
+                item["state"], item["error"] = "error", f"改名失败：{e}"
 
         self._patch(job, plan=plan)
         todo = [p for p in plan if p["state"] == "pending"]
         if not todo:
+            self._record_plan(job, plan)
             self._finish(job, "done")
             return
 
@@ -203,13 +226,7 @@ class JobStore:
 
         self._wait(job, todo)
 
-        ok_files, ok_pages = [], []
-        for item in plan:
-            if item["state"] == "complete" or item["state"] == "skipped_exists":
-                ok_files.append(item["name"])
-                ok_pages.append(item["page"])
-        if ok_pages:
-            storage.record(self.cfg.state_dir, job["workId"], ok_pages, ok_files)
+        self._record_plan(job, plan)
         failed = [p for p in plan if p["state"] in ("error", "timeout")]
         self._finish(job, "partial" if failed else "done")
 
@@ -223,6 +240,20 @@ class JobStore:
         name = (naming.ugoira_variant(job["filename"], ext) if job["filename"]
                 else naming.fallback_name(job["workId"], None, ext))
         target = library / name
+        on_disk = self._library_files(library, job["workId"])
+        old = on_disk.get("ugoira")
+        if (job["filename"] and old and old != name and not target.exists() and not job["force"]
+                and Path(old).suffix.lower() == target.suffix.lower()):
+            try:
+                (library / old).rename(target)
+                storage.rename_recorded(self.cfg.state_dir, job["workId"], old, name)
+                self._patch(job, plan=[{"page": 0, "name": name, "url": info["ugoira"]["src"],
+                                        "gid": None, "state": "renamed", "error": None,
+                                        "from": old}])
+                self._finish(job, "done")
+                return
+            except OSError:
+                pass
         if target.exists() and not job["force"]:
             storage.record(self.cfg.state_dir, job["workId"], [0], [name])
             self._patch(job, plan=[{"page": 0, "name": name, "url": info["ugoira"]["src"],
@@ -342,9 +373,37 @@ class JobStore:
             pending = still
             self._patch(job, plan=job["plan"])
 
+    def _library_files(self, library: Path, work_id: str) -> dict:
+        """图库里属于这个作品的文件：{页码: 文件名} / {"ugoira": 文件名}。"""
+        out: dict = {}
+        wid = re.escape(str(work_id))
+        page_re = re.compile(rf"(?:^|,){wid}_p(\d+)\.[^.]+$")
+        ugo_re = re.compile(rf"(?:^|,){wid}_ugoira\.[^.]+$")
+        try:
+            for entry in os.scandir(library):
+                if not entry.is_file() or work_id not in entry.name:
+                    continue
+                m = page_re.search(entry.name)
+                if m:
+                    out.setdefault(int(m.group(1)), entry.name)
+                elif ugo_re.search(entry.name):
+                    out.setdefault("ugoira", entry.name)
+        except OSError:
+            return {}
+        return out
+
     def _existing_pages(self) -> dict[str, set[int]]:
         snap = storage.snapshot(self.cfg.state_dir, self.cfg.indexes_dir)
         return {k: set(v) for k, v in snap["works"].items()}
+
+    def _record_plan(self, job: dict, plan: list) -> None:
+        ok_files, ok_pages = [], []
+        for item in plan:
+            if item["state"] in ("complete", "skipped_exists", "renamed"):
+                ok_files.append(item["name"])
+                ok_pages.append(item["page"])
+        if ok_pages:
+            storage.record(self.cfg.state_dir, job["workId"], ok_pages, ok_files)
 
     def _finish(self, job: dict, state: str) -> None:
         self._patch(job, state=state, finishedAt=util.now_iso())

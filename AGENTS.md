@@ -59,7 +59,10 @@
     不要改成每次渲染重排，否则会打乱手动顺序。
 14. **面板尺寸**：`ui.rowHeights` 存四栏高度，`snapRows()` 对齐整行（`CHIP_H`/`CHIP_GAP`/`CONTENT_PAD` 与 CSS 必须同步改）；
     分隔条只改上方一栏，`LABEL_MIN` 保证左侧按钮不被裁掉；边框手柄在 `.pgw-resize-*`。
-15. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
+15. **改名**：`_run_illust`/`_run_ugoira` 里，带 `filename` 且图库中同 workId+同页已有其他文件名时走 `rename`
+    （→ `renamed`），改完调 `storage.rename_recorded` 同步 ledger；不带 `filename` 时永不走改名，避免把规范名改成兜底名；
+    目标已存在则记 `error` 不覆盖；扩展名不同不尝试改名。
+16. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
     不能进文件名、不能参与选中；具体作品视图只列该作品成员。
 
 ## 提交纪律

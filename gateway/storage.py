@@ -33,6 +33,21 @@ def record(state_dir: Path, work_id: str, pages: list[int], files: list[str]) ->
         return entry
 
 
+def rename_recorded(state_dir: Path, work_id: str, old_name: str, new_name: str) -> None:
+    """改名后同步 ledger 里记录的文件名（旧名移除，新名补上）。"""
+    with _lock:
+        data = load_ledger(state_dir)
+        entry = data.get(str(work_id))
+        if not entry:
+            return
+        files = [f for f in (entry.get("files") or []) if f != old_name]
+        if new_name not in files:
+            files.append(new_name)
+        entry["files"] = sorted(set(files))
+        entry["at"] = util.now_iso()
+        util.write_json(_ledger_path(state_dir), data)
+
+
 def _index_pages(indexes_dir: Path) -> tuple[dict[str, set[int]], list[str]]:
     """索引文件可能几十 MB，按 (名字, mtime, size) 缓存，图库没变就不重复解析。"""
     if not indexes_dir.exists():
