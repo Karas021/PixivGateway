@@ -15,7 +15,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽，文件名写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框，结果写进 title） |
 
 ## 硬约束
 
@@ -57,7 +57,9 @@
 13. **文件名段位固定**：`AI作图 → 原创 → 其他 → 作品 → 官方 → 角色`（`bandOf`）。`官方` 属 other 但排作品后；
     只允许同段位拖拽换位。同段位按次数插入只在「选中那一刻」发生（`Naming.add`），`normalize` 是稳定排序，
     不要改成每次渲染重排，否则会打乱手动顺序。
-14. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
+14. **面板尺寸**：`ui.rowHeights` 存四栏高度，`snapRows()` 对齐整行（`CHIP_H`/`CHIP_GAP`/`CONTENT_PAD` 与 CSS 必须同步改）；
+    分隔条只改上方一栏，`LABEL_MIN` 保证左侧按钮不被裁掉；边框手柄在 `.pgw-resize-*`。
+15. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
     不能进文件名、不能参与选中；具体作品视图只列该作品成员。
 
 ## 提交纪律

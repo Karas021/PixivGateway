@@ -149,6 +149,41 @@
     const report = () => {
       document.title = 'NAME=' + document.querySelector('[data-role=name]').value;
     };
+    const reportRows = () => {
+      const rows = [...document.querySelectorAll('[data-row]')].map(r => r.dataset.row + ':' + r.style.height);
+      document.title = 'ROWS=' + rows.join(',') + ' W=' + document.querySelector('.pgw').style.width;
+    };
+    const dragBy = (el2, dy, dx) => {
+      const r = el2.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      el2.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x + (dx || 0), clientY: y + dy }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x + (dx || 0), clientY: y + dy }));
+    };
+    if (location.hash.includes('sep=')) {
+      const dy = Number((location.hash.match(/sep=(-?\d+)/) || [])[1] || 0);
+      setTimeout(() => {
+        dragBy(document.querySelector('.pgw-splitter'), dy, 0);
+        setTimeout(reportRows, 120);
+      }, 900);
+      return;
+    }
+    if (location.hash.includes('tall=')) {
+      const dy2 = Number((location.hash.match(/tall=(-?\d+)/) || [])[1] || 0);
+      setTimeout(() => {
+        dragBy(document.querySelector('.pgw-resize-b'), dy2, 0);
+        setTimeout(reportRows, 120);
+      }, 900);
+      return;
+    }
+    if (location.hash.includes('wide=')) {
+      const dx = Number((location.hash.match(/wide=(-?\d+)/) || [])[1] || 0);
+      setTimeout(() => {
+        dragBy(document.querySelector('.pgw-resize-r'), 0, dx);
+        setTimeout(reportRows, 120);
+      }, 900);
+      return;
+    }
     if (location.hash.includes('drag=1') && !location.hash.includes('pick=')) {
       runDrag(report);
     }

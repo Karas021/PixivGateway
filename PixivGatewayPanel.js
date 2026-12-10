@@ -39,8 +39,13 @@
         collapsed: false,
         lockMode: true,      // 作品锁定：点标签即换页并选中
         autoClear: false,    // 换作品时自动清空角色选中
+        rowHeights: null,    // 各栏高度，null=用默认值
     };
     const POLL_INTERVAL = 1500;
+    // 与 CSS 对齐的尺寸基准（改样式时一起改）
+    const CHIP_H = 23, CHIP_GAP = 4, CONTENT_PAD = 10;
+    const LABEL_MIN = { other: 52, works: 102, characters: 77, preview: 56 };
+    const CHIP_MIN = { other: 60, works: 87, characters: 87, preview: 105 };
     const STORAGE_TTL = 10 * 60 * 1000;
     const CHIP_LIMIT = 400;
 
@@ -414,10 +419,46 @@
                         <button data-act="save">保存</button>
                     </div>
                 </div>`;
+            const handle = (cls) => { const h = el('div', 'pgw-resize ' + cls); this.root.appendChild(h); return h; };
+            handle('pgw-resize-r');
+            handle('pgw-resize-b');
+            handle('pgw-resize-br');
+
             document.body.appendChild(this.root);
+            this.ui.rowHeights = Object.assign(this.defaultHeights(), this.ui.rowHeights || {});
             this.applyLayout();
             this.bind();
+            this.bindResize();
             this.syncSettings();
+        }
+
+        // 高度对齐到整行：避免默认高度切掉半个标签
+        snapRows(cat, h) {
+            const min = this.minHeight(cat);
+            const nMin = Math.max(1, Math.ceil((min - CONTENT_PAD + CHIP_GAP) / (CHIP_H + CHIP_GAP)));
+            const n = Math.max(nMin, Math.round((h - CONTENT_PAD + CHIP_GAP) / (CHIP_H + CHIP_GAP)));
+            return CONTENT_PAD + n * CHIP_H + (n - 1) * CHIP_GAP;
+        }
+
+        defaultHeights() {
+            return {
+                other: this.snapRows('other', LABEL_MIN.other),
+                works: this.snapRows('works', LABEL_MIN.works),
+                characters: this.snapRows('characters', LABEL_MIN.characters),
+                preview: Math.max(LABEL_MIN.preview, 24 + 4 + CONTENT_PAD + 3 * 21 + 2 * 2),
+            };
+        }
+
+        minHeight(cat) { return LABEL_MIN[cat] || 52; }
+
+        applyRowHeights() {
+            if (!this.root) return;
+            const heights = this.ui.rowHeights || {};
+            this.root.querySelectorAll('[data-row]').forEach(row => {
+                const cat = row.dataset.row;
+                const h = heights[cat];
+                if (h) row.style.height = h + 'px';
+            });
         }
 
         applyLayout() {
@@ -426,6 +467,75 @@
             this.root.style.top = ui.top + 'px';
             this.root.style.width = clamp(ui.width, 360, 720) + 'px';
             this.root.classList.toggle('collapsed', !!ui.collapsed);
+            this.applyRowHeights();
+        }
+
+        // 分隔条：拖动只改上方那一栏的高度，下方各栏高度不变、跟着下移
+        bindSplitters() {
+            const box = $('[data-role=rows]', this.root);
+            box.addEventListener('mousedown', (e) => {
+                const sp = e.target.closest('.pgw-splitter');
+                if (!sp) return;
+                e.preventDefault();
+                const cat = sp.dataset.above;
+                const startY = e.clientY;
+                document.body.style.userSelect = 'none';
+                const startH = this.ui.rowHeights[cat];
+                const move = (ev) => {
+                    this.ui.rowHeights[cat] = clamp(startH + ev.clientY - startY, this.minHeight(cat), 720);
+                    this.applyRowHeights();
+                };
+                const up = () => {
+                    document.removeEventListener('mousemove', move);
+                    document.removeEventListener('mouseup', up);
+                    document.body.style.userSelect = '';
+                    if (cat !== 'preview') {
+                        this.ui.rowHeights[cat] = this.snapRows(cat, this.ui.rowHeights[cat]);
+                        this.applyRowHeights();
+                    }
+                    saveJson('pgw_ui', this.ui);
+                };
+                document.addEventListener('mousemove', move);
+                document.addEventListener('mouseup', up);
+            });
+        }
+
+        // 边框拖动：右边改宽度，下边改预览栏高度，右下角两者一起
+        bindResize() {
+            const start = (dir, ev) => {
+                ev.preventDefault();
+                document.body.style.userSelect = 'none';
+                const state = {
+                    x: ev.clientX, y: ev.clientY,
+                    w: parseInt(this.root.style.width, 10) || this.ui.width,
+                    h: this.ui.rowHeights.preview,
+                };
+                const move = (e2) => {
+                    if (dir !== 'b') {
+                        this.ui.width = clamp(state.w + e2.clientX - state.x, 340, 720);
+                        this.root.style.width = this.ui.width + 'px';
+                    }
+                    if (dir !== 'r') {
+                        this.ui.rowHeights.preview = clamp(state.h + e2.clientY - state.y,
+                            this.minHeight('preview'), 720);
+                        this.applyRowHeights();
+                    }
+                };
+                const up = () => {
+                    document.removeEventListener('mousemove', move);
+                    document.removeEventListener('mouseup', up);
+                    document.body.style.userSelect = '';
+                    saveJson('pgw_ui', this.ui);
+                };
+                document.addEventListener('mousemove', move);
+                document.addEventListener('mouseup', up);
+            };
+            const r = $('.pgw-resize-r', this.root);
+            const b = $('.pgw-resize-b', this.root);
+            const br = $('.pgw-resize-br', this.root);
+            if (r) r.addEventListener('mousedown', (e) => start('r', e));
+            if (b) b.addEventListener('mousedown', (e) => start('b', e));
+            if (br) br.addEventListener('mousedown', (e) => start('br', e));
         }
 
         bind() {
@@ -465,6 +575,7 @@
 
             this.makeDraggable();
             this.makeSortable();
+            this.bindSplitters();
         }
 
         makeDraggable() {
@@ -785,17 +896,29 @@
             });
             box.textContent = '';
             box.appendChild(this.buildRow('other'));
+            box.appendChild(this.buildSplitter('other'));
             box.appendChild(this.buildRow('works'));
+            box.appendChild(this.buildSplitter('works'));
             box.appendChild(this.buildRow('characters'));
+            box.appendChild(this.buildSplitter('characters'));
             box.appendChild(this.buildPreviewRow());
+            this.applyRowHeights();
             CATS.forEach(cat => {
                 const n = $(`[data-role=content-${cat}]`, this.root);
                 if (n && keep[cat]) n.scrollTop = keep[cat];
             });
         }
 
+        buildSplitter(above) {
+            const sp = el('div', 'pgw-splitter');
+            sp.dataset.above = above;
+            sp.title = '拖动调整' + CAT_LABEL[above] + '一栏高度';
+            return sp;
+        }
+
         buildRow(cat) {
             const row = el('div', 'pgw-row');
+            row.dataset.row = cat;
             const label = el('div', 'pgw-label');
             label.appendChild(el('div', 'pgw-label-title', CAT_LABEL[cat]));
 
@@ -933,6 +1056,7 @@
 
         buildPreviewRow() {
             const row = el('div', 'pgw-row');
+            row.dataset.row = 'preview';
             const label = el('div', 'pgw-label');
             label.appendChild(el('div', 'pgw-label-title', '预览'));
             const tools = el('div', 'pgw-tools');
@@ -1099,6 +1223,12 @@
         border:1px solid rgba(255,255,255,.16);border-radius:8px;
         font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
         box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;overflow:hidden}
+    .pgw,.pgw *{box-sizing:border-box}
+    .pgw-resize{position:absolute;z-index:5}
+    .pgw-resize-r{top:26px;right:0;bottom:8px;width:6px;cursor:ew-resize}
+    .pgw-resize-b{left:0;right:8px;bottom:0;height:6px;cursor:ns-resize}
+    .pgw-resize-br{right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize;
+        background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.25) 50%)}
     .pgw-head{display:flex;align-items:center;gap:5px;padding:5px 7px;background:rgba(255,255,255,.05);
         border-bottom:1px solid rgba(255,255,255,.1);cursor:move}
     .pgw-title{font-weight:600;font-size:12px;color:#eee;white-space:nowrap}
@@ -1110,15 +1240,23 @@
         border-radius:4px;font-size:11px;padding:2px 5px;cursor:pointer;line-height:1.4;white-space:nowrap}
     .pgw-hbtn:hover{color:#fff;border-color:rgba(255,255,255,.3)}
     .pgw-hbtn.on{background:rgba(74,158,255,.3);border-color:rgba(74,158,255,.6);color:#dceeff}
-    .pgw-body{display:flex;flex-direction:column;gap:5px;padding:6px;overflow:auto;max-height:74vh}
+    .pgw-body{display:flex;flex-direction:column;gap:5px;padding:6px;overflow-y:auto;overflow-x:hidden;
+        max-height:calc(100vh - 40px)}
     .pgw.collapsed .pgw-body{display:none}
     .pgw-meta{color:#9a9a9a;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
     .pgw-search{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:4px;
         color:#eee;padding:3px 6px;font-size:11px;outline:none}
     .pgw-search:focus{border-color:rgba(74,158,255,.6)}
     .pgw-rows{border:1px solid rgba(255,255,255,.12);border-radius:6px;overflow:hidden}
-    .pgw-row{display:flex;border-top:1px solid rgba(255,255,255,.1)}
+    .pgw-row{display:flex;border-top:1px solid rgba(255,255,255,.1);min-height:0}
     .pgw-row:first-child{border-top:0}
+    .pgw-splitter{position:relative;height:6px;background:rgba(0,0,0,.12);
+        border-top:1px solid rgba(255,255,255,.1);border-bottom:1px solid rgba(255,255,255,.1);
+        cursor:ns-resize;flex:0 0 auto}
+    .pgw-splitter::after{content:'';position:absolute;left:50%;top:2px;width:26px;height:2px;
+        margin-left:-13px;border-radius:1px;background:rgba(255,255,255,.18)}
+    .pgw-splitter:hover{background:rgba(74,158,255,.22)}
+    .pgw-splitter:hover::after{background:rgba(140,200,255,.9)}
     .pgw-label{width:56px;flex:0 0 56px;padding:5px 3px;display:flex;flex-direction:column;align-items:center;gap:4px;
         background:rgba(0,0,0,.18);border-right:1px solid rgba(255,255,255,.1)}
     .pgw-label-title{font-size:11px;color:#ccc;font-weight:600;letter-spacing:.5px}
@@ -1130,7 +1268,7 @@
     .pgw-tool-wide{width:40px;height:20px;border-radius:4px;font-size:10px}
     .pgw-tool-text{font-size:10px;font-weight:600}
     .pgw-content{flex:1;padding:5px;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;
-        max-height:124px;overflow:auto;min-width:0}
+        min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden}
     .pgw-chip,.pgw-tab{display:inline-flex;align-items:center;gap:4px;height:23px;padding:0 5px 0 7px;
         border-radius:4px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);
         color:#ddd;font-size:11px;cursor:pointer;max-width:100%;white-space:nowrap;overflow:hidden}
@@ -1150,13 +1288,14 @@
     .pgw-tab-uncat{border-style:dashed;color:#c8c8c8}
     .pgw-empty{color:#777;font-size:11px;padding:2px}
     .pgw-scope{flex:0 0 100%;color:#7f9db8;font-size:10px;padding:0 1px 1px}
-    .pgw-preview{flex-direction:column;align-items:stretch;max-height:none;gap:4px}
+    .pgw-preview{flex-direction:column;align-items:stretch;gap:4px;overflow-y:auto;overflow-x:hidden}
     .pgw-input{width:100%;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.12);border-radius:4px;
         color:#9fe0a0;font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:3px 5px;outline:none}
     .pgw-drag{display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-height:20px}
     .pgw-drag-item{display:inline-flex;align-items:center;gap:2px;height:21px;padding:0 2px 0 6px;
         border-radius:4px;border:1px solid rgba(120,200,255,.35);background:rgba(74,158,255,.14);
-        color:#cfe6ff;font-size:11px;cursor:grab;user-select:none}
+        color:#cfe6ff;font-size:11px;cursor:grab;user-select:none;max-width:100%;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .pgw-drag-item.dragging{opacity:.4}
     .pgw-drag-x{cursor:pointer;color:#8fb6d8;padding:0 1px;font-size:11px}
     .pgw-drag-x:hover{color:#fff}
@@ -1181,6 +1320,13 @@
         color:#cfe6ff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px}
     .pgw-badge{position:absolute;top:2px;left:2px;background:rgba(45,125,45,.92);color:#fff;font-size:10px;
         padding:0 4px;border-radius:3px;pointer-events:none;line-height:15px}
+    .pgw-content::-webkit-scrollbar,.pgw-preview::-webkit-scrollbar,.pgw-body::-webkit-scrollbar{width:8px;height:0}
+    .pgw-content::-webkit-scrollbar-track,.pgw-preview::-webkit-scrollbar-track,
+    .pgw-body::-webkit-scrollbar-track{background:transparent}
+    .pgw-content::-webkit-scrollbar-thumb,.pgw-preview::-webkit-scrollbar-thumb,
+    .pgw-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}
+    .pgw-content::-webkit-scrollbar-thumb:hover,.pgw-preview::-webkit-scrollbar-thumb:hover,
+    .pgw-body::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.28)}
     `;
 
     // 控制台调试用：__pgw.Store.master / __pgw.Naming.filename(m) / __pgw.API.cfg
