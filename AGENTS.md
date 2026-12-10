@@ -15,7 +15,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#drag=1` 拖拽排序并把文件名写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽，文件名写进 title） |
 
 ## 硬约束
 
@@ -54,6 +54,11 @@
 10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。
 11. **任务串行**：单 worker 顺序处理，页内并发靠 aria2；失败不重试（aria2 `max-tries` 负责网络重试）。
 12. 提交后立即 `202`，真实结果看 `GET /api/jobs/{id}`；`failed` 的 `error` 已含 `PIXIV_*` / `ARIA2` 归类。
+13. **文件名段位固定**：`AI作图 → 原创 → 其他 → 作品 → 官方 → 角色`（`bandOf`）。`官方` 属 other 但排作品后；
+    只允许同段位拖拽换位。同段位按次数插入只在「选中那一刻」发生（`Naming.add`），`normalize` 是稳定排序，
+    不要改成每次渲染重排，否则会打乱手动顺序。
+14. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
+    不能进文件名、不能参与选中；具体作品视图只列该作品成员。
 
 ## 提交纪律
 

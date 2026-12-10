@@ -27,24 +27,55 @@
     other: { options: { 'AI作图': 204, '原创': 205, '官方': 9, '风景': 12 } },
     works: {
       options: {
-        '碧蓝档案': 10, '明日方舟': 8, '葬送的芙莉莲': 7, '鸣潮': 6, '原创': 5,
-        '不时轻声地以俄语遮羞的邻座艾莉同学': 4, 'AI作图': 3, 'BangDream': 12, '原神': 2, '我推的孩子': 1,
+        '碧蓝档案': 394,
+		'碧蓝航线': 111,
+		'鸣潮': 87,
+		'NIKKE': 82,
+		'原神': 71,
+		'崩坏星穹铁道': 106,
+		'绝区零': 172,
+		'舰队Collection': 44,
+		'明日方舟': 7,
+		'Vtuber': 73,
+		'hololive': 29,
+		'彩虹社': 19,
+		'终末地': 28,
+		'BangDream': 12,
+		'Mygo': 12,
+		'GirlsBandCry': 1,
+		'work01234567890123456789': 1
       },
     },
     characters: {
       options: {
-        '早濑优香': 4, '阿罗娜': 1, '甘雨': 0, '不时轻声地以俄语遮羞的邻座艾莉同学': 6,
-        '白银之城的拉布林': 2, '若叶睦': 9, '丰川祥子': 3, '花火': 5,
+		'调月莉音': 115,
+		'浦和花子': 42,
+		'天雨亚子': 52,
+		'早濑优香': 53,
+		'生盐诺亚': 43,
+		'圣园未花': 70,
+		'甘雨': 0,
+		'character01': 6,
+		'character01234567890123456789': 6,
+        '若叶睦': 9,
+		'丰川祥子': 3
       },
     },
     membership: {
-      '碧蓝档案': ['早濑优香', '阿罗娜'], '原神': ['甘雨'],
+      '碧蓝档案': [
+		'调月莉音',
+		'浦和花子',
+		'天雨亚子',
+		'早濑优香',
+		'生盐诺亚',
+		'圣园未花'
+	  ], '原神': ['甘雨'],
       '不时轻声地以俄语遮羞的邻座艾莉同学': ['不时轻声地以俄语遮羞的邻座艾莉同学', '白银之城的拉布林'],
       'BangDream': ['若叶睦', '丰川祥子'],
     },
     tagMap: {
       works: { BanGDream: 'BangDream', 'バンドリ': 'BangDream' },
-      characters: { '若葉睦': '若叶睦', '花火': '花火' },
+      characters: { '若葉睦': '若叶睦'},
       other: {},
     },
     appends: { 'Mygo': ['BangDream'] },
@@ -101,7 +132,8 @@
   const unlocked = location.hash.includes('lock=0');
   setTimeout(() => {
     if (unlocked) document.querySelector('.pgw-tool[data-tool=lock]').click();
-    if (location.hash.includes('drag=1')) {
+    if (location.hash.includes('clear=1')) document.querySelector('[data-act=clear-all]').click();
+    const runDrag = (cb) => {
       setTimeout(() => {
         const items = [...document.querySelectorAll('.pgw-drag-item')];
         if (items.length >= 2) {
@@ -110,11 +142,34 @@
           last.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
           items[0].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
           last.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
-          setTimeout(() => {
-            document.title = 'NAME=' + document.querySelector('[data-role=name]').value;
-          }, 150);
         }
-      }, 700);
+        setTimeout(cb, 150);
+      }, 200);
+    };
+    const report = () => {
+      document.title = 'NAME=' + document.querySelector('[data-role=name]').value;
+    };
+    if (location.hash.includes('drag=1') && !location.hash.includes('pick=')) {
+      runDrag(report);
+    }
+    const pick = (location.hash.match(/pick=([^&]+)/) || [])[1];
+    if (pick) {
+      const names = decodeURIComponent(pick).split(',');
+      let i = 0;
+      const step = () => {
+        if (i >= names.length) {
+          if (location.hash.includes('drag=1')) runDrag(report);
+          else setTimeout(report, 150);
+          return;
+        }
+        const name = names[i++];
+        const chip = [...document.querySelectorAll('.pgw-chip, .pgw-tab')]
+          .find(n => (n.querySelector('.pgw-chip-name, .pgw-tab-name') || n).textContent.trim() === name);
+        if (chip) chip.click();
+        setTimeout(step, 120);
+      };
+      step();
+      return;
     }
     if (wantWork) {
       const name = decodeURIComponent(wantWork);

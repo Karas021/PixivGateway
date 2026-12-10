@@ -48,6 +48,15 @@
     const ILLEGAL = /[\\/:*?"<>|]/g;
     const CATS = ['works', 'characters', 'other'];
     const CAT_LABEL = { works: '作品', characters: '角色', other: '其他' };
+    const UNCAT = '__uncategorized__';
+    // 文件名里的固定段位：AI作图 → 原创 → 其他(other) → 作品 → 官方 → 角色
+    const BAND_RANK = { AI作图: 0, 原创: 1, 官方: 4 };
+
+    function bandOf(cat, tag) {
+        if (cat === 'works') return 3;
+        if (cat === 'characters') return 5;
+        return Object.prototype.hasOwnProperty.call(BAND_RANK, tag) ? BAND_RANK[tag] : 2;
+    }
 
     // ===================== 小工具 =====================
     const $ = (sel, root = document) => root.querySelector(sel);
@@ -228,8 +237,35 @@
             if (this.has(cat, tag)) {
                 this.order = this.order.filter(x => !(x.cat === cat && x.tag === tag));
             } else {
-                this.order.push({ cat, tag });
+                this.add(cat, tag);
             }
+        },
+
+        // 选中那一刻按「段位 + 次数」插入：同段位里次数多的在前；已有项不重排，手动拖过的顺序得以保留
+        add(cat, tag) {
+            if (this.has(cat, tag)) return;
+            const band = bandOf(cat, tag);
+            const count = Store.countOf(cat, tag);
+            const items = this.order;
+            let idx = items.findIndex(x => bandOf(x.cat, x.tag) === band
+                && Store.countOf(x.cat, x.tag) < count);
+            if (idx < 0) {
+                let last = -1;
+                items.forEach((x, i) => { if (bandOf(x.cat, x.tag) === band) last = i; });
+                if (last >= 0) {
+                    idx = last + 1;
+                } else {
+                    idx = items.findIndex(x => bandOf(x.cat, x.tag) > band);
+                    if (idx < 0) idx = items.length;
+                }
+            }
+            items.splice(idx, 0, { cat, tag });
+            this.normalize();
+        },
+
+        // 按段位稳定归位（同段位内保持手工顺序）
+        normalize() {
+            this.order = this.order.slice().sort((a, b) => bandOf(a.cat, a.tag) - bandOf(b.cat, b.tag));
         },
 
         clearAll() { this.order = []; },
@@ -295,14 +331,13 @@
                     if (!target) return;
                     const options = (master[cat] || {}).options || {};
                     if (Object.prototype.hasOwnProperty.call(options, target) && !this.has(cat, target)) {
-                        this.order.push({ cat, tag: target });
+                        this.add(cat, target);
                         hits.push(cat + ':' + target);
                     }
                 });
             });
             this.ensureAppends();
-            const rank = { works: 0, characters: 1, other: 2 };
-            this.order.sort((a, b) => rank[a.cat] - rank[b.cat]);
+            this.normalize();
             return hits;
         },
 
@@ -318,7 +353,7 @@
                     if (!value || value === key || has(value)) return;
                     const cat = CATS.find(c => Object.prototype.hasOwnProperty.call(
                         ((master[c] || {}).options) || {}, value));
-                    if (cat) this.order.push({ cat, tag: value });
+                    if (cat) this.add(cat, value);
                 });
             });
         },
@@ -472,6 +507,8 @@
                 if (!this.dragEl) return;
                 const over = e.target.closest('.pgw-drag-item');
                 if (!over || over === this.dragEl) return;
+                // 只允许同一段位内换位：跨段拖拽会被文件名规则打回，直接不允许
+                if (over.dataset.band !== this.dragEl.dataset.band) return;
                 e.preventDefault();
                 const parent = over.parentNode;
                 const kids = [...parent.children].filter(n => n.classList.contains('pgw-drag-item'));
@@ -505,7 +542,7 @@
             this.check = null;
             this.stopPoll();
             Naming.clearAll();
-            Naming.setActiveWork(null);
+            Naming.setActiveWork(UNCAT);
             this.render();
 
             const ok = await Store.loadMaster();
@@ -520,6 +557,8 @@
                 return;
             }
             const hits = Naming.autoSelect(this.meta);
+            const firstWork = Naming.order.find(x => x.cat === 'works');
+            if (firstWork) Naming.setActiveWork(firstWork.tag);
             if (hits.length) this.setStatus('按映射预选 ' + hits.length + ' 项', 'ok');
             this.render();
             markDownloaded();
@@ -529,7 +568,12 @@
         onWorkClick(work, isCircle) {
             const prev = Naming.activeWork;
             Naming.setActiveWork(work);
-            if (this.ui.autoClear && prev && prev !== work) Naming.clearCharacters();
+            if (this.ui.autoClear && prev && prev !== work && work !== UNCAT) Naming.clearCharacters();
+            // 未分类是视图分组，不是真 tag：只切换角色列表
+            if (work === UNCAT) {
+                this.render();
+                return;
+            }
             // 锁定：点标签任意位置都选中；解锁：只有点圆圈才选中，点名字仅换页
             if (this.ui.lockMode || isCircle) Naming.toggle('works', work);
             this.render();
@@ -783,8 +827,10 @@
             const content = el('div', 'pgw-content');
             content.setAttribute('data-role', 'content-' + cat);
             if (cat === 'characters') {
-                const line = el('div', 'pgw-scope',
-                    Naming.activeWork ? '当前作品 · ' + Naming.activeWork : '未选作品 · 仅显示独立角色');
+                const scope = (!Naming.activeWork || Naming.activeWork === UNCAT)
+                    ? '未分类 · 无归属角色'
+                    : '当前作品 · ' + Naming.activeWork;
+                const line = el('div', 'pgw-scope', scope);
                 content.appendChild(line);
             }
             this.fillChips(cat, content);
@@ -805,11 +851,12 @@
                 const membership = master.membership || {};
                 const known = new Set();
                 Object.keys(membership).forEach(w => (membership[w] || []).forEach(c => known.add(c)));
-                if (Naming.activeWork) {
+                if (Naming.activeWork && Naming.activeWork !== UNCAT) {
+                    // 具体作品下只列该作品成员；无归属角色统一收进「未分类」，不在这里掺和
                     const allowed = new Set(membership[Naming.activeWork] || []);
-                    tags = tags.filter(t => allowed.has(t) || !known.has(t));
+                    tags = tags.filter(t => allowed.has(t));
                 } else {
-                    // 没选作品时只列「独立角色」，避免上千个角色堆在一起
+                    // 未分类：只列没在 membership 里挂作品的角色，避免上千个角色堆一起
                     tags = tags.filter(t => !known.has(t));
                 }
             }
@@ -817,14 +864,17 @@
             if (!tags.length) {
                 let hint = '没有匹配项';
                 if (cat === 'characters') {
-                    hint = Naming.activeWork
+                    hint = (Naming.activeWork && Naming.activeWork !== UNCAT)
                         ? '该作品下没有角色（或已被筛选）'
-                        : '点上方作品名切换角色；这里只列未挂作品的独立角色';
+                        : '未分类下没有角色（或已被筛选）';
                 }
                 content.appendChild(el('div', 'pgw-empty', hint));
                 return;
             }
 
+            if (cat === 'works' && this.hasUncategorized()) {
+                content.appendChild(this.buildUncatChip());
+            }
             tags.slice(0, CHIP_LIMIT).forEach(tag => {
                 content.appendChild(cat === 'works' ? this.buildWorkChip(tag) : this.buildChip(cat, tag));
             });
@@ -840,6 +890,29 @@
             chip.appendChild(el('span', 'pgw-chip-name', tag));
             chip.appendChild(el('span', 'pgw-num', String(Store.countOf(cat, tag))));
             chip.classList.toggle('on', Naming.has(cat, tag));
+            return chip;
+        }
+
+        uncategorizedCharacters() {
+            const master = Store.master;
+            if (!master) return [];
+            const membership = master.membership || {};
+            const known = new Set();
+            Object.keys(membership).forEach(w => (membership[w] || []).forEach(c => known.add(c)));
+            return Object.keys(((master.characters || {}).options) || {}).filter(t => !known.has(t));
+        }
+
+        hasUncategorized() {
+            return this.uncategorizedCharacters().length > 0;
+        }
+
+        buildUncatChip() {
+            const chip = el('button', 'pgw-tab pgw-tab-uncat');
+            chip.dataset.act = 'work';
+            chip.dataset.work = UNCAT;
+            chip.classList.toggle('active-page', Naming.activeWork === UNCAT);
+            chip.appendChild(el('span', 'pgw-tab-name', '未分类'));
+            chip.title = '没有所属作品的角色（仅切换查看，不会进文件名）';
             return chip;
         }
 
@@ -885,16 +958,19 @@
         buildDragRow() {
             const box = el('div', 'pgw-drag');
             box.setAttribute('data-role', 'drag');
-            const items = Naming.order.slice();
-            if (!items.length) {
+            const tags = Naming.orderedTags();
+            if (!tags.length) {
                 box.appendChild(el('div', 'pgw-empty', '选中标签后可拖动调整顺序'));
                 return box;
             }
-            items.forEach((item, idx) => {
+            tags.forEach((tag, idx) => {
+                const meta = Naming.order.find(x => x.tag === tag) || { cat: 'other', tag };
+                const item = { cat: meta.cat, tag };
                 const chip = el('div', 'pgw-drag-item', item.tag);
                 chip.dataset.key = Naming.key(item.cat, item.tag);
                 chip.dataset.cat = item.cat;
                 chip.dataset.tag = item.tag;
+                chip.dataset.band = String(bandOf(item.cat, item.tag));
                 chip.draggable = true;
                 chip.title = '拖动调整顺序，点击移除';
                 const dot = el('span', 'pgw-drag-x', '×');
@@ -905,7 +981,7 @@
                 });
                 chip.appendChild(dot);
                 box.appendChild(chip);
-                if (idx < items.length - 1) box.appendChild(el('span', 'pgw-sep', SEP));
+                if (idx < tags.length - 1) box.appendChild(el('span', 'pgw-sep', SEP));
             });
             return box;
         }
@@ -1071,6 +1147,7 @@
     .pgw-circle:hover{border-color:#9cd2ff;color:#fff}
     .pgw-circle.on{background:rgba(45,125,45,.9);border-color:rgba(160,240,160,.8);color:#fff}
     .pgw-tab.active-page{box-shadow:inset 0 0 0 1px rgba(74,158,255,.75)}
+    .pgw-tab-uncat{border-style:dashed;color:#c8c8c8}
     .pgw-empty{color:#777;font-size:11px;padding:2px}
     .pgw-scope{flex:0 0 100%;color:#7f9db8;font-size:10px;padding:0 1px 1px}
     .pgw-preview{flex-direction:column;align-items:stretch;max-height:none;gap:4px}
