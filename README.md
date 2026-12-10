@@ -63,8 +63,9 @@ UI 结构照旧脚本，只是数据与下载都改走网关：
   - 段位固定：`AI作图 → 原创 → 其他(other) → 作品 → 官方 → 角色`；`官方` 虽然属于 other，但固定排在作品之后。
   - 同一段位内，**在选中那一刻**按次数插入（次数多的在前）；已有项不重排，所以手动拖过的顺序不会被后续选中打乱。
   - 预览区的拖拽只允许同段位内换位，跨段位会被忽略（文件名规则会把它们拉回段位顺序）。
-- **清空**：头部「全部清空」清掉所有选中；「自动清空」默认开启，换作品会清掉角色选中。
-  关掉时角色选中会保留但可能不在当前作品视图里，分类标题会显示已选数（如「角色 3」）提示还有隐藏选中。
+- **清空**：头部「全部清空」清掉所有选中；换到另一个作品时角色选中一律清空（以前做成开关，关着会留下
+  看不见的选中，容易误发）。分类标题会显示已选数（如「角色 3」）。
+- **折叠**：头部「折叠/展开」按钮收起面板正文，移动端可以先藏起来。
 - **角色区**：显示当前作品的成员；没有所属作品的角色统一收进「未分类」——作品列表最前面那个虚线标签
   （仅切换视图，不会进文件名）。具体作品视图不再掺入无归属角色，避免干扰。
 - **预览**：只读文件名（可换行，最多约 3 行，超出在框内滚动）+ 可拖拽排序的标签行（自动换行）。
@@ -109,15 +110,27 @@ UI 结构照旧脚本，只是数据与下载都改走网关：
    动图走 `ugoira_meta` 拿 zip 与逐帧延时。
 2. aria2 JSON-RPC `addUri`（`Referer`/`UA`/`Cookie` 头由服务注入；`auto-file-renaming=false`、
    `allow-overwrite=false`），本服务轮询 `tellStatus`。
-3. 动图：zip 下到 `state/tmp/`，解压 → concat 清单（逐帧 `duration`）→ ffmpeg 转 **gif 或 APNG（存 .png）**。
+3. 动图：zip 下到 `state/tmp/`，解压 → **APNG 用 Pillow 走真调色板**（首帧生成全局调色板，其余帧映射，
+   逐帧延时按 `ugoira_meta` 原样）；没装 Pillow 才回退 ffmpeg。gif 仍用 ffmpeg 的 palettegen/paletteuse。
    **不要出 mp4/webp**：PixivManager 的扩展名白名单只有 `jpg/png/gif/jpeg`，会判 `ERROR_INVALID_FILE_EXTENSION`。
 4. 成功即写 `state/ledger.json`，库存接口立即可见（不依赖 PixivManager 扫描）。
 5. **改名**：提交时带了 `filename`，而图库里这个作品已有文件但名字不同 → 直接按新名改名（任务里显示 `renamed`），
    不重新下载、也不覆盖已存在的目标名（冲突时报错）。只有显式给文件名才改名；扩展名变了（如 APNG→GIF）
    无法靠改名完成，会按新格式重新下载。
 
-ffmpeg 需 7+ 语法（旧 `-vsync` 已移除，本服务用 `-fps_mode vfr`）。实测：121 帧 1280×1832 的 ugoira
-转 APNG 约 90 秒、输出约 137 MB——原图动图本来就大，`ugoira.max_width` / `ugoira.colors` 是唯一旋钮。
+ffmpeg 需 7+ 语法（旧 `-vsync` 已移除）。**用 `-fps_mode passthrough`，不要用 `vfr`**——vfr 会按时间戳把相邻帧
+合并掉（实测 133 帧只剩 121）。`ugoira.max_width` 是「上限」：只缩不放，源图小于它时保持原尺寸
+（以前无条件放大到 1280，既糊又肥，是 137MB 的主要来源）。
+
+实测同一部 ugoira（133 帧，源帧只有 480×687）：
+
+| 方案 | 体积 | 帧数 | 耗时 |
+|---|---|---|---|
+| 旧：放大到 1280 + ffmpeg APNG(rgba) | 137 MB | 121 | ~90 s |
+| 新：原尺寸 + Pillow APNG(调色板) | 24.9 MB | 133 | 3.6 s |
+
+ffmpeg 的 apng 编码器只写 rgba，`paletteuse` 出来的 pal8 会被还原成 rgba，所以量化在 ffmpeg 路线上没有收益；
+真要小就必须走 Pillow（Pillow 是可选依赖，缺了自动回退，体积大数倍）。
 
 **代理**：直连不通常见，`pixiv.proxy` 供 ajax 用，`aria2.proxy` 供图片下载用（会同时下发
 `all-proxy` / `http-proxy` / `https-proxy`；只给 `all-proxy` 会被环境变量里的 `HTTP_PROXY` 顶掉）。

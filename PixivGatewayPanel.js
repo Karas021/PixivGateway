@@ -38,7 +38,6 @@
         width: 440,
         collapsed: false,
         lockMode: true,      // 作品锁定：点标签即换页并选中
-        autoClear: true,     // 换作品时自动清空角色选中（默认开）
         rowHeights: null,    // 各栏高度，null=用默认值
     };
     const POLL_INTERVAL = 1500;
@@ -391,9 +390,8 @@
                     <span class="pgw-workid" data-role="workid"></span>
                     <span class="pgw-spacer"></span>
                     <button class="pgw-hbtn" data-act="clear-all" title="清空全部选中">全部清空</button>
-                    <button class="pgw-hbtn" data-act="autoclear" title="换作品时自动清空角色选中">自动清空</button>
                     <button class="pgw-hbtn" data-act="settings" title="网关设置">⚙</button>
-                    <button class="pgw-hbtn" data-act="collapse" title="收起">─</button>
+                    <button class="pgw-hbtn pgw-fold" data-act="collapse" title="折叠 / 展开面板">折叠</button>
                     <button class="pgw-hbtn" data-act="close" title="关闭">×</button>
                 </div>
                 <div class="pgw-body">
@@ -467,6 +465,8 @@
             this.root.style.top = ui.top + 'px';
             this.root.style.width = clamp(ui.width, 360, 720) + 'px';
             this.root.classList.toggle('collapsed', !!ui.collapsed);
+            const fold = $('[data-act=collapse]', this.root);
+            if (fold) fold.textContent = ui.collapsed ? '展开' : '折叠';
             this.applyRowHeights();
         }
 
@@ -679,7 +679,8 @@
         onWorkClick(work, isCircle) {
             const prev = Naming.activeWork;
             Naming.setActiveWork(work);
-            if (this.ui.autoClear && prev && prev !== work && work !== UNCAT) Naming.clearCharacters();
+            // 换到另一个作品就丢掉角色选中（关掉会留下看不见的选中，容易误发）
+            if (prev && prev !== work && work !== UNCAT) Naming.clearCharacters();
             // 未分类是视图分组，不是真 tag：只切换角色列表
             if (work === UNCAT) {
                 this.render();
@@ -722,11 +723,6 @@
                 case 'clear-all':
                     Naming.clearAll();
                     this.check = null;
-                    this.render();
-                    return;
-                case 'autoclear':
-                    this.ui.autoClear = !this.ui.autoClear;
-                    saveJson('pgw_ui', this.ui);
                     this.render();
                     return;
                 case 'settings': {
@@ -867,8 +863,7 @@
         renderHead() {
             const workid = $('[data-role=workid]', this.root);
             if (workid) workid.textContent = this.meta ? '#' + this.meta.workId : '';
-            const auto = $('[data-act=autoclear]', this.root);
-            if (auto) auto.classList.toggle('on', !!this.ui.autoClear);
+
         }
 
         renderMeta() {

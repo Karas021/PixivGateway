@@ -285,44 +285,89 @@ class JobStore:
         self._finish(job, "done")
 
     def _convert_ugoira(self, zip_path: Path, meta: dict, fmt: str) -> Path:
-        # concat 清单里的路径必须绝对：ffmpeg 会按清单文件所在目录解析相对路径
         zip_path = zip_path.resolve()
         frames_dir = zip_path.parent / "frames"
         frames_dir.mkdir(exist_ok=True)
         with zipfile.ZipFile(zip_path) as zf:
             zf.extractall(frames_dir)
 
-        lines = []
+        frames = []
         for frame in meta["frames"]:
             src = frames_dir / frame["file"]
             if not src.exists():
                 raise RuntimeError(f"zip 里缺帧文件 {frame['file']}")
-            lines.append(f"file '{src.as_posix()}'")
-            delay = max(frame["delay"], 10) / 1000.0
-            lines.append(f"duration {delay:.3f}")
-        list_file = zip_path.parent / "frames.txt"
-        list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            frames.append((src, max(int(frame["delay"] or 0), 10)))
+        if not frames:
+            raise RuntimeError("动图帧表为空")
 
+        max_width = int(self.cfg.ugoira.get("max_width") or 0)
+        colors = max(2, min(int(self.cfg.ugoira.get("colors") or 256), 256))
+
+        if fmt == "apng":
+            try:
+                return self._apng_with_pillow(frames, max_width, colors, zip_path.parent / "out.png")
+            except ImportError:
+                util.log("未安装 Pillow，APNG 回退 ffmpeg（无调色板，体积会大数倍）")
+        return self._encode_with_ffmpeg(frames, fmt, max_width, colors, zip_path.parent)
+
+    def _apng_with_pillow(self, frames: list, max_width: int, colors: int, out: Path) -> Path:
+        """真正带调色板的 APNG：ffmpeg 的 apng 编码器只出 rgba，paletteuse 白做工。
+
+        首帧生成全局调色板，其余帧映射到同一调色板（dither 关掉，体积优先）；帧数、逐帧延时都按
+        ugoira_meta 原样保留。
+        """
+        from PIL import Image  # 可选依赖：装了才走这条路
+
+        imgs = []
+        palette = None
+        for path, _delay in frames:
+            im = Image.open(path).convert("RGB")
+            if max_width > 0 and im.width > max_width:
+                im = im.resize((max_width, max(1, round(im.height * max_width / im.width))),
+                               Image.LANCZOS)
+            if palette is None:
+                palette = im.quantize(colors=colors, method=Image.MEDIANCUT)
+                imgs.append(palette)
+            else:
+                imgs.append(im.quantize(palette=palette, dither=Image.NONE))
+        imgs[0].save(
+            out, save_all=True, append_images=imgs[1:],
+            duration=[d for _p, d in frames], loop=0,
+            optimize=True, compress_level=9,
+        )
+        if not out.exists():
+            raise RuntimeError("Pillow 没有产出 APNG")
+        return out
+
+    def _encode_with_ffmpeg(self, frames: list, fmt: str, max_width: int, colors: int,
+                            work_dir: Path) -> Path:
         ffmpeg = self.cfg.ffmpeg
         if not ffmpeg or not Path(ffmpeg).exists():
             raise RuntimeError(f"ffmpeg 不存在：{ffmpeg}")
+        work_dir.mkdir(parents=True, exist_ok=True)
 
-        max_width = int(self.cfg.ugoira.get("max_width") or 0)
-        scale = f"scale={max_width}:-2:flags=lanczos," if max_width > 0 else ""
-        colors = max(2, min(int(self.cfg.ugoira.get("colors") or 256), 256))
+        # concat 清单里的路径必须绝对；-fps_mode passthrough 才不丢帧（vfr 会按时间戳合并掉相邻帧）
+        lines = []
+        for path, delay in frames:
+            lines.append(f"file '{path.as_posix()}'")
+            lines.append(f"duration {delay / 1000.0:.3f}")
+        list_file = work_dir / "frames.txt"
+        list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        # 只缩不放：max_width 是上限，源图更小时保持原尺寸（放大既糊又肥）
+        scale = (f"scale='min({max_width},iw)':-2:flags=lanczos," if max_width > 0 else "")
+        base = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+                "-i", str(list_file), "-fps_mode", "passthrough"]
 
         if fmt == "gif":
-            out = zip_path.parent / "out.gif"
+            out = work_dir / "out.gif"
             vf = (f"{scale}split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
                   f"[b][p]paletteuse=dither=sierra2_4a")
-            cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0",
-                   "-i", str(list_file), "-fps_mode", "vfr", "-vf", vf, "-loop", "0", str(out)]
+            cmd = base + ["-vf", vf, "-loop", "0", str(out)]
         else:
-            out = zip_path.parent / "out.png"
+            out = work_dir / "out.png"
             vf = f"{scale}split[a][b];[a]palettegen=max_colors={colors}[p];[b][p]paletteuse"
-            cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0",
-                   "-i", str(list_file), "-fps_mode", "vfr", "-vf", vf, "-f", "apng",
-                   "-plays", "0", str(out)]
+            cmd = base + ["-vf", vf, "-f", "apng", "-plays", "0", str(out)]
 
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=1800, stdin=subprocess.DEVNULL)
@@ -330,9 +375,7 @@ class JobStore:
             detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-500:]
             util.log(f"ffmpeg rc={proc.returncode} cmd={' '.join(cmd)}")
             util.log(f"ffmpeg stderr: {(proc.stderr or '').strip()[-2000:]}")
-            raise RuntimeError(
-                f"ffmpeg 转换失败（rc={proc.returncode}）：{detail or '无输出'}"
-            )
+            raise RuntimeError(f"ffmpeg 转换失败（rc={proc.returncode}）：{detail or '无输出'}")
         return out
 
     # ---------- 轮询 ----------

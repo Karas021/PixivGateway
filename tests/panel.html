@@ -160,6 +160,17 @@
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x + (dx || 0), clientY: y + dy }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x + (dx || 0), clientY: y + dy }));
     };
+    if (location.hash.includes('fold=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=collapse]').click();
+        setTimeout(() => {
+          const body = document.querySelector('.pgw-body');
+          document.title = 'FOLD display=' + getComputedStyle(body).display
+            + ' label=' + document.querySelector('[data-act=collapse]').textContent;
+        }, 150);
+      }, 900);
+      return;
+    }
     if (location.hash.includes('sep=')) {
       const dy = Number((location.hash.match(/sep=(-?\d+)/) || [])[1] || 0);
       setTimeout(() => {
