@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pixiv Gateway 面板（命名 + 发送下载）
 // @namespace    pixiv-gateway
-// @version      0.1.0
+// @version      0.2.0
 // @description  合并旧的两个脚本：面板里选规范 tag 生成文件名，下载交给本机 PixivGateway（aria2 + ffmpeg），脚本自己不再下载
 // @author       Karas
 // @match        https://www.pixiv.net/*
@@ -15,11 +15,11 @@
 
 /**
  * 与旧脚本的差别
- *   1. 白名单数据（DEFAULT_DATA）不再内嵌，启动时从 GET /api/master 取，版本变了自动重取；
+ *   1. 白名单数据（DEFAULT_DATA）不再内嵌，启动时从 GET /api/master 取，缓存进 GM storage；
  *   2. 下载按钮不再 GM_download / 浏览器保存，改成 POST /api/jobs，由网关用 aria2 下、ffmpeg 转动图；
  *   3. 作者/标签/页数/类型直接读作品页的 ajax（同源带 cookie），不再从 DOM 里猜。
  *
- * 局域网访问：把下面的 API.base 改成 PC 的局域网地址，并在 @connect 里加一行该 IP。
+ * 局域网访问：把 API_DEFAULTS.base 改成 PC 的局域网地址，并在 @connect 里加一行该 IP。
  */
 
 (function () {
@@ -34,17 +34,20 @@
     };
     const UI_DEFAULTS = {
         left: 20,
-        top: 80,
-        width: 400,
-        height: 460,
+        top: 70,
+        width: 440,
         collapsed: false,
+        lockMode: true,      // 作品锁定：点标签即换页并选中
+        autoClear: false,    // 换作品时自动清空角色选中
     };
-    const TIER_LIMIT = 150;       // 每个分类最多渲染多少个 chip
     const POLL_INTERVAL = 1500;
     const STORAGE_TTL = 10 * 60 * 1000;
+    const CHIP_LIMIT = 400;
 
     const SEP = ',';
     const ILLEGAL = /[\\/:*?"<>|]/g;
+    const CATS = ['works', 'characters', 'other'];
+    const CAT_LABEL = { works: '作品', characters: '角色', other: '其他' };
 
     // ===================== 小工具 =====================
     const $ = (sel, root = document) => root.querySelector(sel);
@@ -54,7 +57,6 @@
         if (text !== undefined) n.textContent = text;
         return n;
     };
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 
     function cleanTag(text) {
@@ -87,6 +89,12 @@
         GM_setValue(key, JSON.stringify(value));
     }
 
+    function headerValue(raw, name) {
+        if (!raw) return '';
+        const m = String(raw).match(new RegExp('^' + name + ':\\s*(.+)$', 'mi'));
+        return m ? m[1].trim() : '';
+    }
+
     // ===================== 网关客户端 =====================
     const API = {
         cfg: Object.assign({}, API_DEFAULTS, loadJson('pgw_api', {})),
@@ -115,8 +123,8 @@
                             ok: r.status >= 200 && r.status < 300,
                             status: r.status,
                             data,
-                            version: header(r.responseHeaders, 'x-master-version'),
-                            pending: header(r.responseHeaders, 'x-inbox-pending'),
+                            version: headerValue(r.responseHeaders, 'x-master-version'),
+                            pending: headerValue(r.responseHeaders, 'x-inbox-pending'),
                         });
                     },
                     onerror: () => resolve({ ok: false, status: 0, data: null, error: '连接网关失败' }),
@@ -129,24 +137,18 @@
         post(path, body) { return this.request('POST', path, body); },
     };
 
-    function header(raw, name) {
-        if (!raw) return '';
-        const m = String(raw).match(new RegExp('^' + name + ':\\s*(.+)$', 'mi'));
-        return m ? m[1].trim() : '';
-    }
-
     // ===================== 母本 / 已下载清单缓存 =====================
     const Store = {
-        master: null,       // {other,works,characters,membership,tagMap,appends}
+        master: null,
         masterVersion: '',
         masterError: '',
         pendingInbox: 0,
-        storage: null,      // {asOf, works:{id:[pages]}}
+        storage: null,
         storageAt: 0,
 
         async loadMaster(force) {
             const cached = loadJson('pgw_master', null);
-            if (!force && cached && cached.data) {
+            if (cached && cached.data) {
                 this.master = cached.data;
                 this.masterVersion = cached.version || '';
             }
@@ -176,6 +178,12 @@
         pagesOf(workId) {
             return (this.storage && this.storage.works && this.storage.works[workId]) || [];
         },
+
+        countOf(cat, tag) {
+            const options = ((this.master || {})[cat] || {}).options || {};
+            const v = options[tag];
+            return typeof v === 'number' ? v : 0;
+        },
     };
 
     // ===================== 作品元数据（同源 ajax） =====================
@@ -194,7 +202,7 @@
                 const url = (((pj.body || [])[0] || {}).urls || {}).original || '';
                 const guess = (url.split('.').pop() || '').toLowerCase();
                 if (['jpg', 'jpeg', 'png', 'gif'].includes(guess)) ext = guess;
-            } catch (e) { /* 拿不到就按 jpg，网关会按实际扩展名落盘同名 */ }
+            } catch (e) { /* 拿不到按 jpg */ }
         }
         return {
             workId,
@@ -208,66 +216,65 @@
         };
     }
 
-    // ===================== 命名 =====================
+    // ===================== 命名状态 =====================
     const Naming = {
-        selections: { works: new Set(), characters: new Set(), other: new Set() },
+        order: [],            // [{cat, tag}]，顺序即文件名里的顺序
+        activeWork: null,     // 角色区当前展示的作品
 
-        reset() {
-            this.selections = { works: new Set(), characters: new Set(), other: new Set() };
-        },
+        key(cat, tag) { return cat + '\u0001' + tag; },
+        has(cat, tag) { return this.order.some(x => x.cat === cat && x.tag === tag); },
 
         toggle(cat, tag) {
-            const set = this.selections[cat];
-            if (!set) return;
-            set.has(tag) ? set.delete(tag) : set.add(tag);
+            if (this.has(cat, tag)) {
+                this.order = this.order.filter(x => !(x.cat === cat && x.tag === tag));
+            } else {
+                this.order.push({ cat, tag });
+            }
         },
 
-        // 选中项按母本 options 的顺序排列（作品→角色→其他），再补 appends 联动
+        clearAll() { this.order = []; },
+        clearCat(cat) { this.order = this.order.filter(x => x.cat !== cat); },
+        clearCharacters() { this.clearCat('characters'); },
+        setActiveWork(work) { this.activeWork = work; },
+
+        // appends 联动：该出现的补齐并排到 key 前（与网关命名规则一致）
         orderedTags() {
             const master = Store.master;
-            if (!master) return [];
-            const out = [];
-            ['works', 'characters', 'other'].forEach(cat => {
-                const options = ((master[cat] || {}).options) || {};
-                Object.keys(options).forEach(tag => {
-                    if (this.selections[cat].has(tag)) out.push(tag);
-                });
-            });
-            return this.applyAppends(out, master);
-        },
-
-        applyAppends(tags, master) {
+            const out = this.order.map(x => x.tag);
+            if (!master) return out;
             const appends = master.appends || {};
-            let out = tags.slice();
             Object.keys(appends).forEach(key => {
-                const vals = (appends[key] || []).filter(Boolean);
-                if (!out.includes(key)) return;
-                const block = vals.filter(v => v !== key);
-                if (block.every(v => out.includes(v)) && block.every(v => out.indexOf(v) < out.indexOf(key))) return;
-                const group = new Set(block.concat([key]));
+                const vals = (appends[key] || []).filter(v => v && v !== key);
+                const present = this.order.some(x => x.tag === key);
+                if (!present) return;
+                if (vals.every(v => out.includes(v))) {
+                    const first = out.indexOf(vals[0]);
+                    const keyAt = out.indexOf(key);
+                    if (first >= 0 && first < keyAt && vals.every(v => out.indexOf(v) < keyAt)) return;
+                }
+                const group = new Set(vals.concat([key]));
                 const keep = out.filter(t => !group.has(t));
                 const first = out.findIndex(t => group.has(t));
-                const pos = keep.length === 0 ? 0
-                    : Math.max(0, out.slice(0, first).filter(t => !group.has(t)).length);
-                out = keep.slice(0, pos).concat(block, [key], keep.slice(pos));
+                const pos = first < 0 ? keep.length : out.slice(0, first).filter(t => !group.has(t)).length;
+                out.length = 0;
+                out.push(...keep.slice(0, pos), ...vals, key, ...keep.slice(pos));
             });
             return out;
         },
 
-        filename(meta, extOverride) {
+        filename(meta) {
             if (!meta) return '';
             const tags = this.orderedTags();
-            const ext = extOverride || (meta.type === 'ugoira'
+            const ext = meta.type === 'ugoira'
                 ? (API.cfg.ugoiraFormat === 'gif' ? 'gif' : 'png')
-                : meta.ext);
+                : meta.ext;
             const tail = meta.type === 'ugoira'
                 ? `${meta.workId}_ugoira.${ext}`
                 : `${meta.workId}_p0.${ext}`;
             // 作者名缺失时连作者ID一起省掉：只留 authorId 会被按位置解析当成作者名
             const authorName = sanitizeSegment(meta.authorName);
             const authorPart = authorName ? [meta.authorId, authorName] : [];
-            const parts = tags.concat(authorPart, [tail]).filter(p => p !== '');
-            return parts.join(SEP);
+            return tags.concat(authorPart, [tail]).filter(p => p !== '').join(SEP);
         },
 
         // 网页标签 → tagMap → 白名单里的规范名
@@ -283,38 +290,35 @@
                 if (cleaned && cleaned !== tag) candidates.add(cleaned);
             });
             candidates.forEach(tag => {
-                ['works', 'characters', 'other'].forEach(cat => {
+                CATS.forEach(cat => {
                     const target = (map[cat] || {})[tag];
                     if (!target) return;
                     const options = (master[cat] || {}).options || {};
-                    if (Object.prototype.hasOwnProperty.call(options, target)
-                        && !this.selections[cat].has(target)) {
-                        this.selections[cat].add(target);
+                    if (Object.prototype.hasOwnProperty.call(options, target) && !this.has(cat, target)) {
+                        this.order.push({ cat, tag: target });
                         hits.push(cat + ':' + target);
                     }
                 });
             });
             this.ensureAppends();
+            const rank = { works: 0, characters: 1, other: 2 };
+            this.order.sort((a, b) => rank[a.cat] - rank[b.cat]);
             return hits;
         },
 
-        // 选中的 tag 若带 appends 联动，把缺的补进选择，避免提交时才被拒
+        // 选中项若带 appends 联动，把缺的补进选择（排序在 orderedTags 里做）
         ensureAppends() {
             const master = Store.master;
             if (!master) return;
             const appends = master.appends || {};
-            const has = (tag) => ['works', 'characters', 'other']
-                .some(cat => this.selections[cat].has(tag));
+            const has = (tag) => this.order.some(x => x.tag === tag);
             Object.keys(appends).forEach(key => {
                 if (!has(key)) return;
                 (appends[key] || []).forEach(value => {
-                    if (!value || value === key) return;
-                    ['works', 'characters', 'other'].forEach(cat => {
-                        const options = (master[cat] || {}).options || {};
-                        if (Object.prototype.hasOwnProperty.call(options, value)) {
-                            this.selections[cat].add(value);
-                        }
-                    });
+                    if (!value || value === key || has(value)) return;
+                    const cat = CATS.find(c => Object.prototype.hasOwnProperty.call(
+                        ((master[c] || {}).options) || {}, value));
+                    if (cat) this.order.push({ cat, tag: value });
                 });
             });
         },
@@ -327,13 +331,12 @@
             this.jobId = null;
             this.job = null;
             this.pollTimer = null;
-            this.tab = 'works';
             this.search = '';
-            this.status = '';
-            this.check = null;     // 422 回执
+            this.check = null;
             this.busy = false;
+            this.dragEl = null;
+            this.dragKey = null;
             this.ui = Object.assign({}, UI_DEFAULTS, loadJson('pgw_ui', {}));
-            this.appends = [];
         }
 
         mount() {
@@ -343,35 +346,26 @@
             this.root.id = 'pgw-panel';
             this.root.innerHTML = `
                 <div class="pgw-head">
-                    <span class="pgw-title">Pixiv Gateway</span>
+                    <span class="pgw-title">自定义选择面板</span>
                     <span class="pgw-dot" data-role="dot" title="网关状态"></span>
-                    <span class="pgw-work" data-role="work"></span>
+                    <span class="pgw-workid" data-role="workid"></span>
                     <span class="pgw-spacer"></span>
-                    <button class="pgw-ico" data-act="settings" title="设置">⚙</button>
-                    <button class="pgw-ico" data-act="collapse" title="收起">─</button>
-                    <button class="pgw-ico" data-act="close" title="关闭">×</button>
+                    <button class="pgw-hbtn" data-act="clear-all" title="清空全部选中">全部清空</button>
+                    <button class="pgw-hbtn" data-act="autoclear" title="换作品时自动清空角色选中">自动清空</button>
+                    <button class="pgw-hbtn" data-act="settings" title="网关设置">⚙</button>
+                    <button class="pgw-hbtn" data-act="collapse" title="收起">─</button>
+                    <button class="pgw-hbtn" data-act="close" title="关闭">×</button>
                 </div>
                 <div class="pgw-body">
                     <div class="pgw-meta" data-role="meta">等待作品信息…</div>
-                    <div class="pgw-tabs">
-                        <button data-tab="works" class="on">作品</button>
-                        <button data-tab="characters">角色</button>
-                        <button data-tab="other">其他</button>
-                        <span class="pgw-count" data-role="count"></span>
-                    </div>
-                    <input class="pgw-search" data-role="search" placeholder="筛选 tag…" />
-                    <div class="pgw-chips" data-role="chips"></div>
-                    <div class="pgw-preview">
-                        <div class="pgw-name" data-role="name"></div>
-                        <div class="pgw-tagline" data-role="tagline"></div>
-                    </div>
-                    <div class="pgw-status" data-role="status"></div>
-                    <div class="pgw-check" data-role="check"></div>
+                    <input class="pgw-search" data-role="search" placeholder="筛选当前可见的 tag…" />
+                    <div class="pgw-rows" data-role="rows"></div>
                     <div class="pgw-actions">
                         <button class="pgw-primary" data-act="send">发送到网关</button>
                         <button data-act="copy">复制文件名</button>
-                        <button data-act="clear">清空</button>
                     </div>
+                    <div class="pgw-status" data-role="status"></div>
+                    <div class="pgw-check" data-role="check"></div>
                     <div class="pgw-settings" data-role="settings" hidden>
                         <label>网关地址<input data-set="base" /></label>
                         <label>Token<input data-set="token" /></label>
@@ -395,48 +389,47 @@
             const ui = this.ui;
             this.root.style.left = ui.left + 'px';
             this.root.style.top = ui.top + 'px';
-            this.root.style.width = clamp(ui.width, 320, 720) + 'px';
+            this.root.style.width = clamp(ui.width, 360, 720) + 'px';
             this.root.classList.toggle('collapsed', !!ui.collapsed);
-            const body = $('.pgw-body', this.root);
-            if (body) body.style.maxHeight = ui.collapsed ? '0px' : clamp(ui.height, 300, 900) + 'px';
         }
 
         bind() {
             this.root.addEventListener('click', (e) => {
-                const btn = e.target.closest('[data-act]');
-                if (btn) return this.action(btn.dataset.act);
-                const tab = e.target.closest('[data-tab]');
-                if (tab) {
-                    this.tab = tab.dataset.tab;
-                    this.root.querySelectorAll('.pgw-tabs button').forEach(b => {
-                        b.classList.toggle('on', b.dataset.tab === this.tab);
-                    });
-                    this.renderChips();
+                const act = e.target.closest('[data-act]');
+                if (act) {
+                    if (act.dataset.act === 'work') {
+                        return this.onWorkClick(act.dataset.work, !!e.target.closest('.pgw-circle'));
+                    }
+                    return this.action(act.dataset.act, act);
+                }
+                const chip = e.target.closest('.pgw-chip');
+                if (chip && chip.dataset.cat) {
+                    Naming.toggle(chip.dataset.cat, chip.dataset.tag);
+                    this.render();
+                    return;
+                }
+                const tool = e.target.closest('.pgw-tool');
+                if (tool) return this.toolAction(tool.dataset.tool, tool.dataset.cat);
+                const dragItem = e.target.closest('.pgw-drag-item');
+                if (dragItem) {
+                    Naming.toggle(dragItem.dataset.cat, dragItem.dataset.tag);
+                    this.render();
                 }
             });
 
             const search = $('[data-role=search]', this.root);
             search.addEventListener('input', () => {
                 this.search = search.value.trim().toLowerCase();
-                this.renderChips();
-            });
-
-            const chips = $('[data-role=chips]', this.root);
-            chips.addEventListener('click', (e) => {
-                const chip = e.target.closest('.pgw-chip');
-                if (!chip) return;
-                Naming.toggle(chip.dataset.cat, chip.dataset.tag);
-                this.render();
+                this.renderRows();
             });
 
             $('[data-role=check]', this.root).addEventListener('click', (e) => {
-                const b = e.target.closest('[data-act]');
-                if (b && b.dataset.act === 'usuggest') {
-                    this.send(b.dataset.name);
-                }
+                const b = e.target.closest('[data-act=usuggest]');
+                if (b) this.send(b.dataset.name);
             });
 
             this.makeDraggable();
+            this.makeSortable();
         }
 
         makeDraggable() {
@@ -449,7 +442,7 @@
             });
             window.addEventListener('mousemove', (e) => {
                 if (!drag) return;
-                this.ui.left = clamp(drag.left + e.clientX - drag.x, 0, window.innerWidth - 120);
+                this.ui.left = clamp(drag.left + e.clientX - drag.x, 0, window.innerWidth - 140);
                 this.ui.top = clamp(drag.top + e.clientY - drag.y, 0, window.innerHeight - 60);
                 this.root.style.left = this.ui.left + 'px';
                 this.root.style.top = this.ui.top + 'px';
@@ -461,6 +454,49 @@
             });
         }
 
+        // 预览区拖拽排序：拖动时就地插排，松手后按 DOM 顺序同步回 Naming.order
+        makeSortable() {
+            const box = $('[data-role=rows]', this.root);
+            box.addEventListener('dragstart', (e) => {
+                const item = e.target.closest('.pgw-drag-item');
+                if (!item) return;
+                this.dragEl = item;
+                this.dragKey = item.dataset.key;
+                item.classList.add('dragging');
+                if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', this.dragKey);
+                }
+            });
+            box.addEventListener('dragover', (e) => {
+                if (!this.dragEl) return;
+                const over = e.target.closest('.pgw-drag-item');
+                if (!over || over === this.dragEl) return;
+                e.preventDefault();
+                const parent = over.parentNode;
+                const kids = [...parent.children].filter(n => n.classList.contains('pgw-drag-item'));
+                const from = kids.indexOf(this.dragEl);
+                const to = kids.indexOf(over);
+                if (from < 0 || to < 0) return;
+                to < from ? parent.insertBefore(this.dragEl, over)
+                          : parent.insertBefore(this.dragEl, over.nextSibling);
+            });
+            box.addEventListener('drop', (e) => e.preventDefault());
+            box.addEventListener('dragend', () => {
+                if (!this.dragEl) return;
+                this.dragEl.classList.remove('dragging');
+                const dragBox = $('[data-role=drag]', this.root);
+                if (dragBox) {
+                    const keys = [...dragBox.querySelectorAll('.pgw-drag-item')].map(n => n.dataset.key);
+                    const byKey = new Map(Naming.order.map(x => [Naming.key(x.cat, x.tag), x]));
+                    Naming.order = keys.map(k => byKey.get(k)).filter(Boolean);
+                }
+                this.dragEl = null;
+                this.dragKey = null;
+                this.render();
+            });
+        }
+
         // ---------- 数据入口 ----------
         async openArtwork(workId) {
             this.meta = null;
@@ -468,7 +504,8 @@
             this.jobId = null;
             this.check = null;
             this.stopPoll();
-            Naming.reset();
+            Naming.clearAll();
+            Naming.setActiveWork(null);
             this.render();
 
             const ok = await Store.loadMaster();
@@ -482,126 +519,41 @@
                 this.render();
                 return;
             }
-
             const hits = Naming.autoSelect(this.meta);
             if (hits.length) this.setStatus('按映射预选 ' + hits.length + ' 项', 'ok');
             this.render();
             markDownloaded();
         }
 
-        // ---------- 渲染 ----------
-        render() {
-            if (!this.root) return;
-            const meta = this.meta;
-            const master = Store.master;
-
-            $('[data-role=work]', this.root).textContent = meta ? '#' + meta.workId : '';
-            const metaBox = $('[data-role=meta]', this.root);
-            if (!meta) {
-                metaBox.textContent = '不在作品页';
-            } else {
-                const pages = Store.pagesOf(meta.workId);
-                const kind = meta.type === 'ugoira' ? '动图' : `${meta.pageCount} 页`;
-                metaBox.textContent = `${meta.authorName}（${meta.authorId}）· ${kind}`
-                    + (pages.length ? ` · 已下载 ${pages.length}p` : '');
-            }
-
-            if (!master) {
-                metaBox.textContent += Store.masterError ? ` · 网关：${Store.masterError}` : ' · 等待母本…';
-            }
-
-            const name = meta ? Naming.filename(meta) : '';
-            $('[data-role=name]', this.root).textContent = name || '（未选 tag，将只用作者+作品ID）';
-
-            const tagline = ['works', 'characters', 'other']
-                .map(cat => `${CAT_LABEL[cat]} ${Naming.selections[cat].size}`)
-                .join(' · ');
-            $('[data-role=tagline]', this.root).textContent = tagline;
-
-            this.renderChips();
-            this.renderCheck();
+        // ---------- 交互 ----------
+        onWorkClick(work, isCircle) {
+            const prev = Naming.activeWork;
+            Naming.setActiveWork(work);
+            if (this.ui.autoClear && prev && prev !== work) Naming.clearCharacters();
+            // 锁定：点标签任意位置都选中；解锁：只有点圆圈才选中，点名字仅换页
+            if (this.ui.lockMode || isCircle) Naming.toggle('works', work);
+            this.render();
+            const chars = $('[data-role=content-characters]', this.root);
+            if (chars) chars.scrollTo({ top: 0 });
         }
 
-        renderChips() {
-            const box = $('[data-role=chips]', this.root);
-            if (!box) return;
-            const master = Store.master;
-            box.textContent = '';
-            if (!master) {
-                box.appendChild(el('div', 'pgw-empty', '母本未加载：检查网关是否启动'));
-                return;
-            }
-            const options = (master[this.tab] || {}).options || {};
-            let keys = Object.keys(options);
-
-            if (this.tab === 'characters') {
-                const works = [...Naming.selections.works];
-                if (works.length) {
-                    const byWork = new Set();
-                    const membership = master.membership || {};
-                    works.forEach(w => (membership[w] || []).forEach(c => byWork.add(c)));
-                    const known = new Set();
-                    Object.values(membership).forEach(list => (list || []).forEach(c => known.add(c)));
-                    keys = keys.filter(c => byWork.has(c) || !known.has(c));
-                }
-            }
-
-            if (this.search) {
-                keys = keys.filter(k => k.toLowerCase().includes(this.search));
-            }
-
-            $('[data-role=count]', this.root).textContent = `${keys.length} / ${Object.keys(options).length}`;
-            if (!keys.length) {
-                box.appendChild(el('div', 'pgw-empty', '没有匹配项'));
-                return;
-            }
-
-            keys.slice(0, TIER_LIMIT).forEach(tag => {
-                const chip = el('button', 'pgw-chip', tag);
-                chip.dataset.cat = this.tab;
-                chip.dataset.tag = tag;
-                if (Naming.selections[this.tab].has(tag)) chip.classList.add('on');
-                box.appendChild(chip);
-            });
-            if (keys.length > TIER_LIMIT) {
-                box.appendChild(el('div', 'pgw-empty', `仅显示前 ${TIER_LIMIT} 个，输入关键字继续筛`));
+        toolAction(tool, cat) {
+            if (tool === 'clear') {
+                Naming.clearCat(cat);
+                this.check = null;
+                this.render();
+            } else if (tool === 'scroll') {
+                const box = $(`[data-role=content-${cat}]`, this.root);
+                if (box) box.scrollTo({ top: 0, behavior: 'smooth' });
+            } else if (tool === 'lock') {
+                this.ui.lockMode = !this.ui.lockMode;
+                saveJson('pgw_ui', this.ui);
+                this.render();
+                this.setStatus('作品标签：' + (this.ui.lockMode
+                    ? '锁定，点标签即换页并选中' : '解锁，点标签只换页、点圆圈才选中'), '');
             }
         }
 
-        renderCheck() {
-            const box = $('[data-role=check]', this.root);
-            box.textContent = '';
-            const check = this.check;
-            if (!check) return;
-            if (check.errors && check.errors.length) {
-                check.errors.forEach(err => box.appendChild(el('div', 'pgw-err', err.message)));
-            }
-            if (check.suggested) {
-                const row = el('div', 'pgw-suggest');
-                row.appendChild(el('span', '', '建议名：' + check.suggested));
-                const btn = el('button', '', '用建议名发送');
-                btn.dataset.act = 'usuggest';
-                btn.dataset.name = check.suggested;
-                row.appendChild(btn);
-                box.appendChild(row);
-            }
-        }
-
-        setStatus(text, tone) {
-            const box = $('[data-role=status]', this.root);
-            if (!box) return;
-            box.textContent = text || '';
-            box.className = 'pgw-status' + (tone ? ' ' + tone : '');
-        }
-
-        setDot(tone, title) {
-            const dot = $('[data-role=dot]', this.root);
-            if (!dot) return;
-            dot.className = 'pgw-dot ' + (tone || '');
-            dot.title = title || '';
-        }
-
-        // ---------- 动作 ----------
         action(act) {
             switch (act) {
                 case 'close':
@@ -611,6 +563,16 @@
                     this.ui.collapsed = !this.ui.collapsed;
                     saveJson('pgw_ui', this.ui);
                     this.applyLayout();
+                    return;
+                case 'clear-all':
+                    Naming.clearAll();
+                    this.check = null;
+                    this.render();
+                    return;
+                case 'autoclear':
+                    this.ui.autoClear = !this.ui.autoClear;
+                    saveJson('pgw_ui', this.ui);
+                    this.render();
                     return;
                 case 'settings': {
                     const box = $('[data-role=settings]', this.root);
@@ -631,11 +593,6 @@
                     this.setStatus('设置已保存', 'ok');
                     return;
                 }
-                case 'clear':
-                    Naming.reset();
-                    this.check = null;
-                    this.render();
-                    return;
                 case 'copy':
                     this.copyName();
                     return;
@@ -648,7 +605,12 @@
         }
 
         syncSettings() {
-            const map = { base: API.cfg.base, token: API.cfg.token, library: API.cfg.library, ugoiraFormat: API.cfg.ugoiraFormat };
+            const map = {
+                base: API.cfg.base,
+                token: API.cfg.token,
+                library: API.cfg.library,
+                ugoiraFormat: API.cfg.ugoiraFormat,
+            };
             this.root.querySelectorAll('[data-set]').forEach(input => {
                 input.value = map[input.dataset.set] || '';
             });
@@ -682,10 +644,9 @@
                 this.setStatus('还没有作品信息，先打开一个作品页', 'bad');
                 return;
             }
-            const filename = overrideName || Naming.filename(this.meta);
             const payload = {
                 workId: this.meta.workId,
-                filename,
+                filename: overrideName || Naming.filename(this.meta),
                 pages: 'all',
             };
             if (API.cfg.library) payload.library = API.cfg.library;
@@ -710,7 +671,8 @@
                 this.renderCheck();
                 return;
             }
-            this.setStatus('提交失败：' + ((res.data && res.data.error && res.data.error.message) || res.error || ('HTTP ' + res.status)), 'bad');
+            this.setStatus('提交失败：' + ((res.data && res.data.error && res.data.error.message)
+                || res.error || ('HTTP ' + res.status)), 'bad');
         }
 
         startPoll() {
@@ -737,24 +699,264 @@
             this.pollTimer = null;
         }
 
+        // ---------- 渲染 ----------
+        render() {
+            if (!this.root) return;
+            this.renderHead();
+            this.renderMeta();
+            this.renderRows();
+            this.renderCheck();
+        }
+
+        renderHead() {
+            const workid = $('[data-role=workid]', this.root);
+            if (workid) workid.textContent = this.meta ? '#' + this.meta.workId : '';
+            const auto = $('[data-act=autoclear]', this.root);
+            if (auto) auto.classList.toggle('on', !!this.ui.autoClear);
+        }
+
+        renderMeta() {
+            const box = $('[data-role=meta]', this.root);
+            const master = Store.master;
+            if (!this.meta) {
+                box.textContent = master ? '不在作品页（打开作品页后重试）' : '母本未加载';
+                return;
+            }
+            const pages = Store.pagesOf(this.meta.workId);
+            const kind = this.meta.type === 'ugoira' ? '动图' : `${this.meta.pageCount} 页`;
+            let text = `${this.meta.authorName || '未知作者'}（${this.meta.authorId || '-'}）· ${kind}`;
+            if (pages.length) text += ` · 已下载 ${pages.length}p`;
+            if (!master) text += ' · 网关未连接';
+            box.textContent = text;
+        }
+
+        renderRows() {
+            const box = $('[data-role=rows]', this.root);
+            if (!box) return;
+            // 重绘会重建列表，先把各栏滚动位置记下来，否则点一个深处的 tag 就跳回顶部
+            const keep = {};
+            CATS.forEach(cat => {
+                const n = $(`[data-role=content-${cat}]`, this.root);
+                if (n) keep[cat] = n.scrollTop;
+            });
+            box.textContent = '';
+            box.appendChild(this.buildRow('other'));
+            box.appendChild(this.buildRow('works'));
+            box.appendChild(this.buildRow('characters'));
+            box.appendChild(this.buildPreviewRow());
+            CATS.forEach(cat => {
+                const n = $(`[data-role=content-${cat}]`, this.root);
+                if (n && keep[cat]) n.scrollTop = keep[cat];
+            });
+        }
+
+        buildRow(cat) {
+            const row = el('div', 'pgw-row');
+            const label = el('div', 'pgw-label');
+            label.appendChild(el('div', 'pgw-label-title', CAT_LABEL[cat]));
+
+            const tools = el('div', 'pgw-tools');
+            const clear = el('button', 'pgw-tool', '×');
+            clear.dataset.tool = 'clear';
+            clear.dataset.cat = cat;
+            clear.title = '清空' + CAT_LABEL[cat];
+            tools.appendChild(clear);
+
+            if (cat !== 'other') {
+                const top = el('button', 'pgw-tool', '↑');
+                top.dataset.tool = 'scroll';
+                top.dataset.cat = cat;
+                top.title = '回到顶部';
+                tools.appendChild(top);
+            }
+            if (cat === 'works') {
+                const lock = el('button', 'pgw-tool pgw-tool-text', this.ui.lockMode ? '锁' : '解');
+                lock.dataset.tool = 'lock';
+                lock.dataset.cat = cat;
+                lock.title = '锁定：点标签即换页并选中；解锁：点标签只换页、点圆圈才选中';
+                lock.classList.toggle('on', !!this.ui.lockMode);
+                tools.appendChild(lock);
+            }
+            label.appendChild(tools);
+            row.appendChild(label);
+
+            const content = el('div', 'pgw-content');
+            content.setAttribute('data-role', 'content-' + cat);
+            if (cat === 'characters') {
+                const line = el('div', 'pgw-scope',
+                    Naming.activeWork ? '当前作品 · ' + Naming.activeWork : '未选作品 · 仅显示独立角色');
+                content.appendChild(line);
+            }
+            this.fillChips(cat, content);
+            row.appendChild(content);
+            return row;
+        }
+
+        fillChips(cat, content) {
+            const master = Store.master;
+            if (!master) {
+                content.appendChild(el('div', 'pgw-empty', '母本未加载：检查网关'));
+                return;
+            }
+            const options = ((master[cat] || {}).options) || {};
+            let tags = Object.keys(options);
+
+            if (cat === 'characters') {
+                const membership = master.membership || {};
+                const known = new Set();
+                Object.keys(membership).forEach(w => (membership[w] || []).forEach(c => known.add(c)));
+                if (Naming.activeWork) {
+                    const allowed = new Set(membership[Naming.activeWork] || []);
+                    tags = tags.filter(t => allowed.has(t) || !known.has(t));
+                } else {
+                    // 没选作品时只列「独立角色」，避免上千个角色堆在一起
+                    tags = tags.filter(t => !known.has(t));
+                }
+            }
+            if (this.search) tags = tags.filter(t => t.toLowerCase().includes(this.search));
+            if (!tags.length) {
+                let hint = '没有匹配项';
+                if (cat === 'characters') {
+                    hint = Naming.activeWork
+                        ? '该作品下没有角色（或已被筛选）'
+                        : '点上方作品名切换角色；这里只列未挂作品的独立角色';
+                }
+                content.appendChild(el('div', 'pgw-empty', hint));
+                return;
+            }
+
+            tags.slice(0, CHIP_LIMIT).forEach(tag => {
+                content.appendChild(cat === 'works' ? this.buildWorkChip(tag) : this.buildChip(cat, tag));
+            });
+            if (tags.length > CHIP_LIMIT) {
+                content.appendChild(el('div', 'pgw-empty', `仅显示前 ${CHIP_LIMIT} 个，输入关键字继续筛`));
+            }
+        }
+
+        buildChip(cat, tag) {
+            const chip = el('button', 'pgw-chip');
+            chip.dataset.cat = cat;
+            chip.dataset.tag = tag;
+            chip.appendChild(el('span', 'pgw-chip-name', tag));
+            chip.appendChild(el('span', 'pgw-num', String(Store.countOf(cat, tag))));
+            chip.classList.toggle('on', Naming.has(cat, tag));
+            return chip;
+        }
+
+        // 作品条目：点名字=换页（锁定时同时选中），点圆圈=选中
+        buildWorkChip(tag) {
+            const chip = el('button', 'pgw-tab');
+            chip.dataset.act = 'work';
+            chip.dataset.work = tag;
+            chip.classList.toggle('on', Naming.has('works', tag));
+            chip.classList.toggle('active-page', Naming.activeWork === tag);
+            chip.appendChild(el('span', 'pgw-tab-name', tag));
+            const circle = el('span', 'pgw-circle', String(Store.countOf('works', tag)));
+            circle.classList.toggle('on', Naming.has('works', tag));
+            circle.title = '选中该作品';
+            chip.appendChild(circle);
+            return chip;
+        }
+
+        buildPreviewRow() {
+            const row = el('div', 'pgw-row');
+            const label = el('div', 'pgw-label');
+            label.appendChild(el('div', 'pgw-label-title', '预览'));
+            const tools = el('div', 'pgw-tools');
+            const copy = el('button', 'pgw-tool pgw-tool-wide', '复制');
+            copy.dataset.act = 'copy';
+            copy.title = '复制文件名';
+            tools.appendChild(copy);
+            label.appendChild(tools);
+            row.appendChild(label);
+
+            const content = el('div', 'pgw-content pgw-preview');
+            const input = el('input', 'pgw-input');
+            input.readOnly = true;
+            input.value = Naming.filename(this.meta) || '';
+            input.placeholder = '暂无选中项';
+            input.setAttribute('data-role', 'name');
+            content.appendChild(input);
+            content.appendChild(this.buildDragRow());
+            row.appendChild(content);
+            return row;
+        }
+
+        buildDragRow() {
+            const box = el('div', 'pgw-drag');
+            box.setAttribute('data-role', 'drag');
+            const items = Naming.order.slice();
+            if (!items.length) {
+                box.appendChild(el('div', 'pgw-empty', '选中标签后可拖动调整顺序'));
+                return box;
+            }
+            items.forEach((item, idx) => {
+                const chip = el('div', 'pgw-drag-item', item.tag);
+                chip.dataset.key = Naming.key(item.cat, item.tag);
+                chip.dataset.cat = item.cat;
+                chip.dataset.tag = item.tag;
+                chip.draggable = true;
+                chip.title = '拖动调整顺序，点击移除';
+                const dot = el('span', 'pgw-drag-x', '×');
+                dot.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    Naming.toggle(item.cat, item.tag);
+                    this.render();
+                });
+                chip.appendChild(dot);
+                box.appendChild(chip);
+                if (idx < items.length - 1) box.appendChild(el('span', 'pgw-sep', SEP));
+            });
+            return box;
+        }
+
+        renderCheck() {
+            const box = $('[data-role=check]', this.root);
+            if (!box) return;
+            box.textContent = '';
+            const check = this.check;
+            if (!check) return;
+            (check.errors || []).forEach(err => box.appendChild(el('div', 'pgw-err', err.message)));
+            if (check.suggested) {
+                const row = el('div', 'pgw-suggest');
+                row.appendChild(el('span', '', '建议名：' + check.suggested));
+                const btn = el('button', '', '用建议名发送');
+                btn.dataset.act = 'usuggest';
+                btn.dataset.name = check.suggested;
+                row.appendChild(btn);
+                box.appendChild(row);
+            }
+        }
+
+        setStatus(text, tone) {
+            const box = $('[data-role=status]', this.root);
+            if (!box) return;
+            box.textContent = text || '';
+            box.className = 'pgw-status' + (tone ? ' ' + tone : '');
+        }
+
         renderJob() {
             const job = this.job;
             if (!job) return;
             const stateLabel = { queued: '排队', running: '下载中', done: '完成', partial: '部分完成', failed: '失败' };
-            const parts = (job.plan || []).map(p => {
-                const tag = { pending: '·', downloading: '↓', complete: '✓', converting: '转', skipped_exists: '已存在', skipped_downloaded: '已下载', error: '×', timeout: '⌛' };
-                return `${tag[p.state] || p.state} p${p.page}`;
-            });
+            const mark = { pending: '·', downloading: '↓', complete: '✓', converting: '转', skipped_exists: '已存在', skipped_downloaded: '已下载', error: '×', timeout: '⌛' };
+            const parts = (job.plan || []).map(p => `${mark[p.state] || p.state} p${p.page}`);
             let text = (stateLabel[job.state] || job.state) + (parts.length ? '  ' + parts.join(' ') : '');
             if (job.error) text += '  ' + job.error;
             this.setStatus(text, job.state === 'failed' ? 'bad' : (job.state === 'done' ? 'ok' : ''));
         }
-    }
 
-    const CAT_LABEL = { works: '作品', characters: '角色', other: '其他' };
+        setDot(tone, title) {
+            const dot = $('[data-role=dot]', this.root);
+            if (!dot) return;
+            dot.className = 'pgw-dot ' + (tone || '');
+            dot.title = title || '';
+        }
+    }
 
     // ===================== 已下载角标 =====================
     let badgeObserver = null;
+    let badgeTimer = null;
 
     function markLink(a) {
         const id = (a.getAttribute('href') || '').match(/\/artworks\/(\d+)/);
@@ -762,12 +964,10 @@
         const pages = Store.pagesOf(id[1]);
         if (!pages.length) return;
         if (a.querySelector('.pgw-badge')) return;
-        const badge = el('span', 'pgw-badge', '已下');
         a.style.position = 'relative';
-        a.appendChild(badge);
+        a.appendChild(el('span', 'pgw-badge', '已下'));
     }
 
-    let badgeTimer = null;
     function markDownloaded(force) {
         Store.loadStorage(force).then(() => {
             document.querySelectorAll('a[href*="/artworks/"]').forEach(markLink);
@@ -788,6 +988,7 @@
     const panel = new Panel();
 
     function artworkId() {
+        if (window.__pgwForceWork) return window.__pgwForceWork;
         const m = location.pathname.match(/\/artworks\/(\d+)/);
         return m ? m[1] : null;
     }
@@ -795,12 +996,14 @@
     async function bootstrap() {
         panel.mount();
         await Store.loadMaster(true);
-        panel.setDot(Store.master ? 'ok' : 'bad', Store.master ? '网关已连接' : (Store.masterError || '网关未连接'));
+        panel.setDot(Store.master ? 'ok' : 'bad',
+            Store.master ? '网关已连接' : (Store.masterError || '网关未连接'));
         panel.render();
 
         const id = artworkId();
         if (id) panel.openArtwork(id);
         markDownloaded();
+        panel.setStatus('选中标签后「发送到网关」，下载与动图转码都在 PC 上完成', '');
 
         let lastHref = location.href;
         let lastId = id;
@@ -816,56 +1019,90 @@
     }
 
     const CSS = `
-    .pgw{position:fixed;z-index:2147483000;background:rgba(28,28,30,.94);color:#eee;border:1px solid rgba(255,255,255,.14);
-        border-radius:10px;font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45);
-        display:flex;flex-direction:column;overflow:hidden;min-width:320px}
-    .pgw-head{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:move;background:rgba(255,255,255,.06)}
-    .pgw-title{font-weight:600;font-size:12px;color:#9cd2ff}
-    .pgw-dot{width:7px;height:7px;border-radius:50%;background:#777}
+    .pgw{position:fixed;z-index:2147483000;background:rgba(30,30,30,.96);color:#eee;
+        border:1px solid rgba(255,255,255,.16);border-radius:8px;
+        font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;
+        box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;overflow:hidden}
+    .pgw-head{display:flex;align-items:center;gap:5px;padding:5px 7px;background:rgba(255,255,255,.05);
+        border-bottom:1px solid rgba(255,255,255,.1);cursor:move}
+    .pgw-title{font-weight:600;font-size:12px;color:#eee;white-space:nowrap}
+    .pgw-dot{width:7px;height:7px;border-radius:50%;background:#777;flex:0 0 auto}
     .pgw-dot.ok{background:#4caf50}.pgw-dot.bad{background:#e05252}
-    .pgw-work{color:#aaa;font-size:11px}
+    .pgw-workid{color:#8ab4dc;font-size:11px}
     .pgw-spacer{flex:1}
-    .pgw-ico{background:none;border:0;color:#bbb;font-size:13px;cursor:pointer;padding:0 3px;line-height:1}
-    .pgw-ico:hover{color:#fff}
-    .pgw-body{padding:8px;display:flex;flex-direction:column;gap:6px;overflow:auto;transition:max-height .18s ease}
-    .pgw.collapsed .pgw-body{max-height:0!important;padding-top:0;padding-bottom:0}
-    .pgw-meta{color:#9a9a9a;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .pgw-tabs{display:flex;gap:4px;align-items:center}
-    .pgw-tabs button{background:rgba(255,255,255,.07);border:1px solid transparent;color:#bbb;border-radius:6px;
-        padding:2px 8px;font-size:11px;cursor:pointer}
-    .pgw-tabs button.on{background:rgba(74,158,255,.22);border-color:rgba(74,158,255,.5);color:#cfe6ff}
-    .pgw-count{margin-left:auto;color:#777;font-size:11px}
-    .pgw-search{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:6px;
-        color:#eee;padding:4px 6px;font-size:12px;outline:none}
+    .pgw-hbtn{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);color:#bbb;
+        border-radius:4px;font-size:11px;padding:2px 5px;cursor:pointer;line-height:1.4;white-space:nowrap}
+    .pgw-hbtn:hover{color:#fff;border-color:rgba(255,255,255,.3)}
+    .pgw-hbtn.on{background:rgba(74,158,255,.3);border-color:rgba(74,158,255,.6);color:#dceeff}
+    .pgw-body{display:flex;flex-direction:column;gap:5px;padding:6px;overflow:auto;max-height:74vh}
+    .pgw.collapsed .pgw-body{display:none}
+    .pgw-meta{color:#9a9a9a;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
+    .pgw-search{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:4px;
+        color:#eee;padding:3px 6px;font-size:11px;outline:none}
     .pgw-search:focus{border-color:rgba(74,158,255,.6)}
-    .pgw-chips{display:flex;flex-wrap:wrap;gap:4px;max-height:150px;overflow:auto;align-content:flex-start;min-height:44px}
-    .pgw-chip{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:#ddd;border-radius:5px;
-        padding:2px 6px;font-size:11px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .pgw-chip:hover{border-color:rgba(255,255,255,.3)}
-    .pgw-chip.on{background:rgba(45,125,45,.55);border-color:rgba(120,220,120,.5);color:#eaffea}
+    .pgw-rows{border:1px solid rgba(255,255,255,.12);border-radius:6px;overflow:hidden}
+    .pgw-row{display:flex;border-top:1px solid rgba(255,255,255,.1)}
+    .pgw-row:first-child{border-top:0}
+    .pgw-label{width:56px;flex:0 0 56px;padding:5px 3px;display:flex;flex-direction:column;align-items:center;gap:4px;
+        background:rgba(0,0,0,.18);border-right:1px solid rgba(255,255,255,.1)}
+    .pgw-label-title{font-size:11px;color:#ccc;font-weight:600;letter-spacing:.5px}
+    .pgw-tools{display:flex;flex-direction:column;gap:4px}
+    .pgw-tool{width:21px;height:21px;border-radius:50%;border:1px solid rgba(74,158,255,.55);
+        background:rgba(74,158,255,.14);color:#9fcdf5;font-size:11px;line-height:1;cursor:pointer;padding:0}
+    .pgw-tool:hover{background:rgba(74,158,255,.3)}
+    .pgw-tool.on{background:rgba(230,170,50,.28);border-color:rgba(230,170,50,.65);color:#ffd48a}
+    .pgw-tool-wide{width:40px;height:20px;border-radius:4px;font-size:10px}
+    .pgw-tool-text{font-size:10px;font-weight:600}
+    .pgw-content{flex:1;padding:5px;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;
+        max-height:124px;overflow:auto;min-width:0}
+    .pgw-chip,.pgw-tab{display:inline-flex;align-items:center;gap:4px;height:23px;padding:0 5px 0 7px;
+        border-radius:4px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);
+        color:#ddd;font-size:11px;cursor:pointer;max-width:100%;white-space:nowrap;overflow:hidden}
+    .pgw-chip:hover,.pgw-tab:hover{border-color:rgba(255,255,255,.3);background:rgba(255,255,255,.11)}
+    .pgw-chip-name,.pgw-tab-name{overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;text-align:left}
+    .pgw-chip.on,.pgw-tab.on{background:rgba(45,125,45,.55);border-color:rgba(120,220,120,.55);color:#f0fff0}
+    .pgw-num{flex:0 0 auto;min-width:15px;height:15px;line-height:15px;text-align:center;border-radius:8px;
+        background:rgba(255,255,255,.12);color:#c8c8c8;font-size:10px;padding:0 3px}
+    .pgw-chip.on .pgw-num{background:rgba(255,255,255,.2);color:#fff}
+    .pgw-tab{padding-right:3px}
+    .pgw-circle{flex:0 0 auto;width:17px;height:17px;line-height:15px;text-align:center;border-radius:50%;
+        border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.25);color:#cfcfcf;font-size:10px;
+        cursor:pointer;margin-left:2px}
+    .pgw-circle:hover{border-color:#9cd2ff;color:#fff}
+    .pgw-circle.on{background:rgba(45,125,45,.9);border-color:rgba(160,240,160,.8);color:#fff}
+    .pgw-tab.active-page{box-shadow:inset 0 0 0 1px rgba(74,158,255,.75)}
     .pgw-empty{color:#777;font-size:11px;padding:2px}
-    .pgw-preview{border-top:1px solid rgba(255,255,255,.1);padding-top:6px}
-    .pgw-name{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#9fe0a0;word-break:break-all;line-height:1.45}
-    .pgw-tagline{color:#777;font-size:11px;margin-top:2px}
-    .pgw-status{font-size:11px;color:#bbb;min-height:16px}
+    .pgw-scope{flex:0 0 100%;color:#7f9db8;font-size:10px;padding:0 1px 1px}
+    .pgw-preview{flex-direction:column;align-items:stretch;max-height:none;gap:4px}
+    .pgw-input{width:100%;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.12);border-radius:4px;
+        color:#9fe0a0;font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:3px 5px;outline:none}
+    .pgw-drag{display:flex;flex-wrap:wrap;gap:2px;align-items:center;min-height:20px}
+    .pgw-drag-item{display:inline-flex;align-items:center;gap:2px;height:21px;padding:0 2px 0 6px;
+        border-radius:4px;border:1px solid rgba(120,200,255,.35);background:rgba(74,158,255,.14);
+        color:#cfe6ff;font-size:11px;cursor:grab;user-select:none}
+    .pgw-drag-item.dragging{opacity:.4}
+    .pgw-drag-x{cursor:pointer;color:#8fb6d8;padding:0 1px;font-size:11px}
+    .pgw-drag-x:hover{color:#fff}
+    .pgw-sep{color:#666}
+    .pgw-actions{display:flex;gap:5px}
+    .pgw-actions button{flex:1;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);
+        color:#ddd;border-radius:5px;padding:5px 6px;cursor:pointer;font-size:12px}
+    .pgw-actions button:hover{border-color:rgba(255,255,255,.32)}
+    .pgw-actions .pgw-primary{background:rgba(74,158,255,.28);border-color:rgba(74,158,255,.55);color:#e6f2ff}
+    .pgw-status{font-size:11px;color:#bbb;min-height:16px;padding:0 2px}
     .pgw-status.ok{color:#7ed37e}.pgw-status.bad{color:#ff8080}
     .pgw-err{color:#ff9a9a;font-size:11px}
     .pgw-suggest{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px;color:#ddd}
     .pgw-suggest button{background:rgba(74,158,255,.25);border:1px solid rgba(74,158,255,.5);color:#cfe6ff;
-        border-radius:5px;padding:2px 6px;cursor:pointer;font-size:11px}
-    .pgw-actions{display:flex;gap:6px}
-    .pgw-actions button{flex:1;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);color:#ddd;
-        border-radius:6px;padding:5px 6px;cursor:pointer;font-size:12px}
-    .pgw-actions button:hover{border-color:rgba(255,255,255,.32)}
-    .pgw-actions .pgw-primary{background:rgba(74,158,255,.28);border-color:rgba(74,158,255,.55);color:#e6f2ff}
+        border-radius:4px;padding:2px 6px;cursor:pointer;font-size:11px}
     .pgw-settings[hidden]{display:none}
-    .pgw-settings{border-top:1px solid rgba(255,255,255,.1);padding-top:6px;display:flex;flex-direction:column;gap:4px}
+    .pgw-settings{border-top:1px solid rgba(255,255,255,.1);padding-top:5px;display:flex;flex-direction:column;gap:4px}
     .pgw-settings label{display:flex;gap:6px;align-items:center;font-size:11px;color:#aaa}
     .pgw-settings input,.pgw-settings select{flex:1;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
-        border-radius:5px;color:#eee;padding:3px 5px;font-size:11px;outline:none}
+        border-radius:4px;color:#eee;padding:3px 5px;font-size:11px;outline:none}
     .pgw-settings button{align-self:flex-end;background:rgba(74,158,255,.22);border:1px solid rgba(74,158,255,.5);
-        color:#cfe6ff;border-radius:5px;padding:3px 10px;cursor:pointer;font-size:11px}
-    .pgw-badge{position:absolute;top:2px;left:2px;background:rgba(45,125,45,.9);color:#fff;font-size:10px;
+        color:#cfe6ff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px}
+    .pgw-badge{position:absolute;top:2px;left:2px;background:rgba(45,125,45,.92);color:#fff;font-size:10px;
         padding:0 4px;border-radius:3px;pointer-events:none;line-height:15px}
     `;
 

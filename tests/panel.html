@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PixivGatewayPanel 测试页</title>
+<style>
+  body { background:#2b2b2b; color:#eee; font-family:system-ui,sans-serif; margin:0; padding:12px; }
+  .hint { font-size:12px; color:#999; line-height:1.7; }
+  .thumbs { display:flex; gap:10px; margin-top:12px; }
+  .thumbs a { display:block; width:120px; height:120px; background:#444; border:1px solid #666; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="hint">
+  面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
+  点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。
+</div>
+<div class="thumbs">
+  <a href="/artworks/130751927"></a>
+  <a href="/artworks/125068140"></a>
+</div>
+
+<script>
+  window.__pgwForceWork = '130751927';
+
+  const MASTER = {
+    other: { options: { 'AI作图': 204, '原创': 205, '官方': 9, '风景': 12 } },
+    works: {
+      options: {
+        '碧蓝档案': 10, '明日方舟': 8, '葬送的芙莉莲': 7, '鸣潮': 6, '原创': 5,
+        '不时轻声地以俄语遮羞的邻座艾莉同学': 4, 'AI作图': 3, 'BangDream': 12, '原神': 2, '我推的孩子': 1,
+      },
+    },
+    characters: {
+      options: {
+        '早濑优香': 4, '阿罗娜': 1, '甘雨': 0, '不时轻声地以俄语遮羞的邻座艾莉同学': 6,
+        '白银之城的拉布林': 2, '若叶睦': 9, '丰川祥子': 3, '花火': 5,
+      },
+    },
+    membership: {
+      '碧蓝档案': ['早濑优香', '阿罗娜'], '原神': ['甘雨'],
+      '不时轻声地以俄语遮羞的邻座艾莉同学': ['不时轻声地以俄语遮羞的邻座艾莉同学', '白银之城的拉布林'],
+      'BangDream': ['若叶睦', '丰川祥子'],
+    },
+    tagMap: {
+      works: { BanGDream: 'BangDream', 'バンドリ': 'BangDream' },
+      characters: { '若葉睦': '若叶睦', '花火': '花火' },
+      other: {},
+    },
+    appends: { 'Mygo': ['BangDream'] },
+  };
+
+  window.__gmStore = {};
+  window.GM_addStyle = (css) => {
+    const s = document.createElement('style');
+    s.textContent = css;
+    document.head.appendChild(s);
+  };
+  window.GM_getValue = (k) => window.__gmStore[k];
+  window.GM_setValue = (k, v) => { window.__gmStore[k] = v; };
+  window.GM_xmlhttpRequest = (opt) => {
+    const reply = (status, body, headers) => setTimeout(() => {
+      opt.onload && opt.onload({ status, responseText: JSON.stringify(body), responseHeaders: headers || '' });
+    }, 20);
+
+    if (opt.url.includes('/api/master')) {
+      return reply(200, MASTER, 'X-Master-Version: test123\r\nX-Inbox-Pending: 2\r\n');
+    }
+    if (opt.url.includes('/api/storage')) {
+      return reply(200, { asOf: '2026-12-10T16:00:00+08:00', works: { '125068140': [0] } });
+    }
+    if (opt.url.includes('/api/jobs/')) {
+      return reply(200, { ok: true, job: { state: 'running', plan: [ { page: 0, state: 'downloading', name: 'x' } ] } });
+    }
+    if (opt.url.includes('/api/jobs')) {
+      return reply(202, { ok: true, jobId: 'jt1', state: 'queued' });
+    }
+    return reply(404, { ok: false });
+  };
+
+  // 同源 ajax 桩
+  window.fetch = async (url) => {
+    if (String(url).includes('/pages')) {
+      return { ok: true, json: async () => ({ error: false, body: [{ urls: { original: 'https://i.pximg.net/x/130751927_p0.jpg' } }] }) };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        error: false,
+        body: {
+          illustType: 0, pageCount: 3, userId: '18448528', userName: 'hayakawa', title: '花火',
+          tags: { tags: [{ tag: '若葉睦' }, { tag: 'BanGDream' }, { tag: 'AveMujica' }, { tag: '花火' }, { tag: '1000users入り' }] },
+        },
+      }),
+    };
+  };
+</script>
+<script>
+  // 用于截图不同状态：panel.html#work=BangDream 会在面板就绪后点击该作品
+  const wantWork = (location.hash.match(/work=([^&]+)/) || [])[1];
+  const unlocked = location.hash.includes('lock=0');
+  setTimeout(() => {
+    if (unlocked) document.querySelector('.pgw-tool[data-tool=lock]').click();
+    if (location.hash.includes('drag=1')) {
+      setTimeout(() => {
+        const items = [...document.querySelectorAll('.pgw-drag-item')];
+        if (items.length >= 2) {
+          const dt = new DataTransfer();
+          const last = items[items.length - 1];
+          last.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+          items[0].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          last.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+          setTimeout(() => {
+            document.title = 'NAME=' + document.querySelector('[data-role=name]').value;
+          }, 150);
+        }
+      }, 700);
+    }
+    if (wantWork) {
+      const name = decodeURIComponent(wantWork);
+      const chip = [...document.querySelectorAll('.pgw-tab')].find(n => n.textContent.startsWith(name));
+      if (chip) chip.querySelector('.pgw-tab-name').click();
+    }
+  }, 700);
+</script>
+<script src="../PixivGatewayPanel.js"></script>
+</body>
+</html>

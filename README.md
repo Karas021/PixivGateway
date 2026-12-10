@@ -1,6 +1,6 @@
 # PixivGateway
 
-给 `PixivFileNameEditor.js`（油猴面板）用的本机服务：下发母本、接下载任务、收命名映射、报库存。
+给油猴面板 `PixivGatewayPanel.js` 用的本机服务：下发母本、接下载任务、收命名映射、报库存。
 纯标准库 Python（3.11+），无第三方依赖；只管 PC 侧，不含任何 UI 页面。
 
 ## 启动
@@ -50,37 +50,29 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
 
 ## 油猴面板（`PixivGatewayPanel.js`）
 
-合并旧的两个脚本（`PixivFileNameEditor.js` + `PixivDownloaderScript.js`）成一个，装到 Tampermonkey 即可：
+合并旧的两个脚本（`PixivFileNameEditor.js` + `PixivDownloaderScript.js`）成一个，装到 Tampermonkey 即可。
+UI 结构照旧脚本，只是数据与下载都改走网关：
 
-- **白名单从接口取**：启动时 `GET /api/master`，缓存进 `GM_setValue`；网关不可用时退回上次缓存并打红点。
-  没有内嵌 `DEFAULT_DATA`。
-- **不自己下载**：面板上的动作是 `POST /api/jobs`（workId + 规范文件名 + library/ugoiraFormat），
-  之后轮询 `GET /api/jobs/{id}` 显示逐页进度；422 时把服务端的 `errors` / `suggested` 直接摆出来，
-  一键「用建议名发送」。
-- **元数据读同源 ajax**：`/ajax/illust/<id>`（浏览器自己的登录态），作者/页数/类型/tags 都比 DOM 猜可靠；
-  扩展名取 `/pages` 里的原图后缀。
-- 文件名按 `作品,角色…,作者ID,作者名,作品ID_p0.ext` 组装，`appends` 自动补齐并排到 key 前；
-  作者名缺失时连作者ID一起省掉（只留 ID 会被按位置解析当作者名）。
-- 其余：tag 搜索 + 分类 tab（角色按已选作品过滤）、缩略图「已下」角标（`GET /api/storage`，缓存 10 分钟）、
-  面板位置/设置持久化、`window.__pgw` 可在控制台调试。
-- 平板/局域网：把 `API_DEFAULTS.base` 改成 `http://<PC内网IP>:8644`，并在文件头 `@connect` 加该 IP；
-  网关侧 `host` 改 `0.0.0.0`、设 `token`。
+- **布局**：左侧一列分类名（其他 / 作品 / 角色 / 预览），右侧内容区；三个分类纵向堆叠，不切 tab。
+- **每类工具**：`×` 清空该类；`↑` 回到列表顶部；作品额外有「锁」开关。
+  - 锁定（默认）：点作品标签任意位置 = 换页到该作品的角色 **并**切换它的选中。
+  - 解锁：点作品名字只换页，点右侧圆圈才选中。
+- **次数**：每个标签右侧显示母本 `options` 里的数字；作品把它放在右侧圆圈里。
+- **清空**：头部「全部清空」清掉所有选中；「自动清空」打开后，换作品会清掉角色选中。
+- **角色区**：只显示当前作品的成员（外加未挂作品的独立角色）；没选作品时只列独立角色，避免上千个角色堆在一起。
+- **预览**：一行只读文件名（`复制` 可复制）+ 一行可拖拽排序的标签；拖动立即改文件名顺序（appends 联动仍会被强制排到 key 前）。
+- **提交**：`POST /api/jobs` 后轮询 `GET /api/jobs/{id}` 显示逐页进度；422 时列出服务端 errors/suggested，可一键用建议名重发。
+- **数据来源**：启动 `GET /api/master`（缓存进 GM），没有内嵌 `DEFAULT_DATA`；元数据读同源 `/ajax/illust/<id>`（浏览器登录态）。
+- 其余：筛选框、缩略图「已下」角标（`GET /api/storage`，10 分钟缓存）、面板位置/设置持久化、`window.__pgw` 调试。
 
-初版没做：分页选择（现在固定 `pages:"all"`）、映射增删的界面（走 `POST /api/naming` 需自己调）、
+离线测试页：`tests/panel.html`（GM 与 ajax 全部打桩，假母本 8 个作品/角色）。
+`#work=BangDream` 自动点该作品名，`#lock=0` 先切解锁，`#drag=1` 模拟把最后一个预览标签拖到最前并写进 `document.title`。
+
+平板/局域网：把 `API_DEFAULTS.base` 改成 `http://<PC内网IP>:8644`，并在文件头 `@connect` 加该 IP；
+网关侧 `host` 改 `0.0.0.0`、设 `token`。
+
+初版没做：分页选择（固定 `pages:"all"`）、`+` 新增标签与 `🔗` 映射模式（母本只读，新增走 `POST /api/naming`）、
 离线提交队列（网关没开时提交会直接报错）。
-
-
-## 端点
-
-| 端点 | 说明 |
-|---|---|
-| `GET /api/master` | 返回母本（`PixivDownloaderScript/tag_sync/master.json`）原样结构，并把 `knowledge_inbox.jsonl` 未合并的映射叠加进 `tagMap`。头：`ETag` / `X-Master-Version` / `X-Inbox-Pending`；支持 `If-None-Match` 304 |
-| `POST /api/jobs` | `{workId, filename?, pages?, library?, ugoiraFormat?, force?}` → `202 {jobId}`。有 `filename` 先复核，不过直接 422 并给建议名（不下载）；无 `filename` 用 pixiv 原名 `<id>_p<N>.<ext>` 兜底 |
-| `GET /api/jobs/{id}` | 任务状态与逐页进度（`queued/running/done/partial/failed`） |
-| `GET /api/jobs` | 最近 20 条任务 |
-| `POST /api/naming` | `{op:"add", pixivTag, standardTag, category, workId?}` 写 append-only 收件箱（只增不删；删除/改名手工在母本处理） |
-| `GET /api/storage` | 库存 `{asOf, works:{workId:[pages]}, sources}` = 本服务 ledger ∪ PixivManager 索引 |
-| `GET /api/health` | 存活探针 + 母本版本 |
 
 ## 文件名复核（`gateway/naming.py`）
 
