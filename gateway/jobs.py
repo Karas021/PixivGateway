@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import threading
+import traceback
 import time
 import zipfile
 from pathlib import Path
@@ -133,6 +134,8 @@ class JobStore:
             except Aria2Error as e:
                 self._patch(pending, state="failed", error=e.message, finishedAt=util.now_iso())
             except Exception as e:  # noqa: BLE001 - 单任务失败不应拖死 worker
+                util.log(f"任务 {pending['id']} 失败：{type(e).__name__}: {e}")
+                util.log(traceback.format_exc())
                 self._patch(pending, state="failed", error=f"{type(e).__name__}: {e}",
                             finishedAt=util.now_iso())
 
@@ -251,6 +254,8 @@ class JobStore:
         self._finish(job, "done")
 
     def _convert_ugoira(self, zip_path: Path, meta: dict, fmt: str) -> Path:
+        # concat 清单里的路径必须绝对：ffmpeg 会按清单文件所在目录解析相对路径
+        zip_path = zip_path.resolve()
         frames_dir = zip_path.parent / "frames"
         frames_dir.mkdir(exist_ok=True)
         with zipfile.ZipFile(zip_path) as zf:
@@ -279,18 +284,24 @@ class JobStore:
             out = zip_path.parent / "out.gif"
             vf = (f"{scale}split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
                   f"[b][p]paletteuse=dither=sierra2_4a")
-            cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
-                   "-fps_mode", "vfr", "-vf", vf, "-loop", "0", str(out)]
+            cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+                   "-i", str(list_file), "-fps_mode", "vfr", "-vf", vf, "-loop", "0", str(out)]
         else:
             out = zip_path.parent / "out.png"
             vf = f"{scale}split[a][b];[a]palettegen=max_colors={colors}[p];[b][p]paletteuse"
-            cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
-                   "-fps_mode", "vfr", "-vf", vf, "-f", "apng", "-plays", "0", str(out)]
+            cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+                   "-i", str(list_file), "-fps_mode", "vfr", "-vf", vf, "-f", "apng",
+                   "-plays", "0", str(out)]
 
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=600)
+                              errors="replace", timeout=1800, stdin=subprocess.DEVNULL)
         if proc.returncode != 0 or not out.exists():
-            raise RuntimeError(f"ffmpeg 转换失败：{(proc.stderr or '')[-400:]}")
+            detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-500:]
+            util.log(f"ffmpeg rc={proc.returncode} cmd={' '.join(cmd)}")
+            util.log(f"ffmpeg stderr: {(proc.stderr or '').strip()[-2000:]}")
+            raise RuntimeError(
+                f"ffmpeg 转换失败（rc={proc.returncode}）：{detail or '无输出'}"
+            )
         return out
 
     # ---------- 轮询 ----------

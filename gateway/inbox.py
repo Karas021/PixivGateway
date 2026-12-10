@@ -92,10 +92,21 @@ def add(
     with _lock:
         records = load(state_dir)
         for r in records:
-            if (r.get("pixivTag") == pixiv_tag and r.get("standardTag") == standard_tag
-                    and r.get("category") == category and not r.get("mergedAt")):
+            if r.get("pixivTag") != pixiv_tag or r.get("mergedAt"):
+                continue
+            if (r.get("standardTag") == standard_tag and r.get("category") == category):
                 return {"accepted": False, "duplicate": True, "record": r,
                         "pending": len(pending(state_dir))}
+            if r.get("standardTag") != standard_tag:
+                # 同一原始 tag 已有另一条待合并映射：不能悄悄并存，否则合并时谁赢说不清
+                raise InboxError(
+                    409,
+                    "PENDING_CONFLICT",
+                    f"「{pixiv_tag}」已有一条待合并映射到「{r['standardTag']}」（inbox #{r.get('id')}）",
+                    current=r.get("standardTag"),
+                    incoming=standard_tag,
+                    pendingId=r.get("id"),
+                )
         rec = {
             "id": (max((r.get("id", 0) for r in records), default=0) + 1),
             "ts": util.now_iso(),

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,7 +20,17 @@ from gateway import config, inbox, master, storage, util
 from gateway.aria2 import Aria2, Aria2Error
 from gateway.jobs import JobStore
 
-CFG = config.load()
+def _profile_arg() -> str | None:
+    args = sys.argv[1:]
+    for i, a in enumerate(args):
+        if a.startswith("--profile="):
+            return a.split("=", 1)[1]
+        if a == "--profile" and i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+CFG = config.load(_profile_arg())
 util.set_log_dir(CFG.log_dir)
 STORE = JobStore(CFG)
 MASTER_VERSION = ""
@@ -35,6 +46,13 @@ def _send(handler: BaseHTTPRequestHandler, status: int, payload=None, headers: d
     handler.end_headers()
     if body:
         handler.wfile.write(body)
+
+
+class Gateway(ThreadingHTTPServer):
+    # Windows 下 SO_REUSEADDR 允许第二个实例绑同一端口（旧实例继续接请求），
+    # 关掉它，重复启动会直接报错而不是悄悄两个实例并存
+    allow_reuse_address = False
+    daemon_threads = True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -220,8 +238,12 @@ def ensure_aria2() -> str:
     else:
         cmd = [str(exe)]
         util.log(f"警告：找不到 {conf}，aria2c 将使用内置默认值（不会开 RPC）")
+    # 清掉环境里的代理变量：否则 aria2 会把 HTTP_PROXY 当成 http-proxy/https-proxy，
+    # 优先级高于我们按任务传的 all-proxy
+    env = {k: v for k, v in os.environ.items()
+           if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
     subprocess.Popen(
-        cmd, cwd=str(exe.parent), creationflags=0x00000008,  # DETACHED_PROCESS
+        cmd, cwd=str(exe.parent), env=env, creationflags=0x00000008,  # DETACHED_PROCESS
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     for _ in range(24):
@@ -243,14 +265,18 @@ def _master_version() -> str:
 
 
 def main():
-    util.log(f"PixivGateway 启动 http://{CFG.host}:{CFG.port}")
+    util.log(f"PixivGateway 启动 http://{CFG.host}:{CFG.port}（profile={CFG.profile}）")
     util.log(f"母本：{CFG.master_path}")
     util.log(f"图库：{ {k: str(v) for k, v in CFG.libraries.items()} }")
     if not CFG.pixiv.get("cookie"):
         util.log("提示：pixiv.cookie 为空，R-18 与部分多页原图会 403")
     util.log(f"aria2：{ensure_aria2()}")
     STORE.start()
-    httpd = ThreadingHTTPServer((CFG.host, CFG.port), Handler)
+    try:
+        httpd = Gateway((CFG.host, CFG.port), Handler)
+    except OSError as e:
+        util.log(f"启动失败：{CFG.host}:{CFG.port} 绑定不上（多半已有实例在跑）——{e}")
+        return 1
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

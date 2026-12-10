@@ -24,6 +24,7 @@ class Aria2:
         self.retry_wait = int(a.get("retry_wait") or 2)
         self.ua = str((cfg.pixiv.get("user_agent") or ""))
         self.cookie = str((cfg.pixiv.get("cookie") or "")).strip()
+        self.proxy = str((a.get("proxy") or "")).strip()
 
     def _call(self, method: str, params: list):
         payload = {"jsonrpc": "2.0", "id": "pg", "method": method, "params": params}
@@ -50,7 +51,7 @@ class Aria2:
             headers.append(f"User-Agent: {self.ua}")
         if self.cookie:
             headers.append(f"Cookie: {self.cookie}")
-        return {
+        options = {
             "dir": directory,
             "out": out,
             "referer": self.referer,
@@ -61,6 +62,13 @@ class Aria2:
             "allow-overwrite": "false",
             "continue": "true",
         }
+        if self.proxy:
+            # 三个都显式给：aria2 里 http-proxy/https-proxy 的优先级高于 all-proxy，
+            # 而这两项可能来自环境变量（HTTP_PROXY 等），只写 all-proxy 会被环境里的值顶掉
+            options["all-proxy"] = self.proxy
+            options["http-proxy"] = self.proxy
+            options["https-proxy"] = self.proxy
+        return options
 
     def add(self, url: str, directory: str, out: str) -> str:
         # aria2 的 dir 会按自己的 cwd 解析，必须给绝对路径

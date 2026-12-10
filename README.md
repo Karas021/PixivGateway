@@ -13,9 +13,9 @@
 前提：`config/settings.json` 的 `aria2.secret` 与 `aria2.conf` 的 `rpc-secret` 一致；ffmpeg 写真实路径。
 
 ```
-run.bat            # 网关 + aria2c
-python server.py   # 同上（aria2 照样自启）
-python selftest.py # 命名复核自检（规则回归锚点）
+run.bat                                  # 网关 + aria2c（用 settings.json 里的 profile）
+python server.py --profile prod          # 临时切正式数据，不改 json
+python selftest.py                       # 命名复核自检（规则回归锚点）
 ```
 
 **最常踩的启动失败**：`aria2.conf` 里 `input-file=D:\Software\aria2\session\aria2.session` 指向不存在的文件，
@@ -24,6 +24,29 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
 
 默认 `http://127.0.0.1:8644`。局域网（平板访问）需把 `config/settings.json` 的 `host` 改成
 `0.0.0.0` 并设置 `token`，脚本侧请求带 `X-Token` 或 `?token=`。
+
+## profile：测试数据与正式数据隔离
+
+`settings.json` 里 `"profile": "test"`，`profiles` 块描述各套路径覆盖（顶层键整体替换，
+`libraries` 永远是整体替换，避免两套图库混在一起）：
+
+```json
+"profile": "test",
+"profiles": {
+  "test": {"master_path": "test/master.json", "indexes_dir": "test/indexes",
+           "state_dir": "test/state", "log_dir": "test/logs",
+           "libraries": {"test": "test/downloads"}, "default_library": "test"},
+  "prod": {"master_path": "../PixivDownloaderScript/tag_sync/master.json",
+           "indexes_dir": "../PixivManager/indexes", "state_dir": "state", "log_dir": "logs",
+           "libraries": {"ark": "E:\\Pic\\作品,角色,id作者Tag", "tag": "D:\\Airport\\Downloads\\tag"},
+           "default_library": "ark"}
+}
+```
+
+- 切正式：把 `"profile"` 改成 `"prod"`，或启动时 `--profile prod`（优先级最高）。
+- 测试态的一切产物（母本副本、下载图、jobs/ledger/inbox、日志）都在 `test/` 下，
+  不会碰正式 `state/` 与图库；`test/master.json`、`test/state/`、`test/downloads/`、`test/logs/` 都 gitignore。
+- 启动日志第一行会打 `profile=test|prod`；`test/indexes` 为空时库存只来自 ledger。
 
 ## 端点
 
@@ -60,7 +83,12 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
    **不要出 mp4/webp**：PixivManager 的扩展名白名单只有 `jpg/png/gif/jpeg`，会判 `ERROR_INVALID_FILE_EXTENSION`。
 4. 成功即写 `state/ledger.json`，库存接口立即可见（不依赖 PixivManager 扫描）。
 
-ffmpeg 需 7+ 语法（旧 `-vsync` 已移除，本服务用 `-fps_mode vfr`）。
+ffmpeg 需 7+ 语法（旧 `-vsync` 已移除，本服务用 `-fps_mode vfr`）。实测：121 帧 1280×1832 的 ugoira
+转 APNG 约 90 秒、输出约 137 MB——原图动图本来就大，`ugoira.max_width` / `ugoira.colors` 是唯一旋钮。
+
+**代理**：直连不通常见，`pixiv.proxy` 供 ajax 用，`aria2.proxy` 供图片下载用（会同时下发
+`all-proxy` / `http-proxy` / `https-proxy`；只给 `all-proxy` 会被环境变量里的 `HTTP_PROXY` 顶掉）。
+
 
 ## 写入口纪律
 

@@ -12,7 +12,7 @@ from . import util
 from .naming import Master
 
 _lock = threading.Lock()
-_cache: dict = {"mtime": None, "version": "", "data": None, "master": None}
+_cache: dict = {"key": None, "version": "", "data": None, "master": None}
 
 
 def _load_raw(path: Path) -> tuple[str, dict]:
@@ -26,11 +26,11 @@ def current(path: Path) -> tuple[str, dict, Master]:
     """按 mtime 缓存；返回 (版本, 原始数据, 校验视图)。"""
     if not path.exists():
         raise FileNotFoundError(f"母本不存在：{path}")
-    mtime = path.stat().st_mtime_ns
+    key = (str(path), path.stat().st_mtime_ns)
     with _lock:
-        if _cache["mtime"] != mtime:
+        if _cache["key"] != key:
             version, data = _load_raw(path)
-            _cache.update(mtime=mtime, version=version, data=data, master=Master(data))
+            _cache.update(key=key, version=version, data=data, master=Master(data))
         return _cache["version"], _cache["data"], _cache["master"]
 
 

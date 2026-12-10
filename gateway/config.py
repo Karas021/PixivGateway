@@ -28,6 +28,7 @@ DEFAULTS = {
         "conf": r"D:\Software\aria2\conf\aria2.conf",
         "autostart": True,
         "referer": "https://www.pixiv.net/",
+        "proxy": "",
         "retry_wait": 2,
         "max_tries": 5,
     },
@@ -65,8 +66,9 @@ def _resolve(p: str) -> Path:
 
 
 class Config:
-    def __init__(self, raw: dict):
+    def __init__(self, raw: dict, profile: str = "default"):
         self.raw = raw
+        self.profile = profile
         self.host = raw.get("host") or "127.0.0.1"
         self.port = int(raw.get("port") or 8644)
         self.token = str(raw.get("token") or "")
@@ -77,7 +79,7 @@ class Config:
         self.aria2 = raw["aria2"]
         self.ffmpeg = str(raw.get("ffmpeg") or "")
         self.pixiv = raw["pixiv"]
-        self.libraries = {str(k): Path(v) for k, v in (raw.get("libraries") or {}).items()}
+        self.libraries = {str(k): _resolve(str(v)) for k, v in (raw.get("libraries") or {}).items()}
         self.default_library = raw.get("default_library") or (
             next(iter(self.libraries)) if self.libraries else ""
         )
@@ -97,9 +99,31 @@ class Config:
         return "settings.json 里的 pixiv.cookie（R-18 / 多页原图需要登录态）"
 
 
-def load() -> Config:
+# profile 里这些键整体替换而不与默认值深合并（否则 test 图库会和正式图库混在一起）
+_REPLACE_KEYS = {"libraries"}
+
+
+def load(profile: str | None = None) -> Config:
     path = CONFIG_PATH if CONFIG_PATH.exists() else EXAMPLE_PATH
     if not path.exists():
         raise SystemExit(f"缺少配置文件：{CONFIG_PATH}（可从 settings.example.json 复制）")
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return Config(_deep_merge(DEFAULTS, raw))
+
+    profile = str(profile or raw.get("profile") or "").strip()
+    profiles = raw.get("profiles") or {}
+    base = {k: v for k, v in raw.items() if k not in ("profile", "profiles")}
+    merged = _deep_merge(DEFAULTS, base)
+
+    if profile:
+        override = profiles.get(profile)
+        if override is None:
+            raise SystemExit(
+                f"未知 profile「{profile}」，可用：{', '.join(profiles) or '（没有 profiles 配置）'}"
+            )
+        for key, value in override.items():
+            current = merged.get(key)
+            if key in _REPLACE_KEYS or not (isinstance(value, dict) and isinstance(current, dict)):
+                merged[key] = value
+            else:
+                merged[key] = _deep_merge(current, value)
+    return Config(merged, profile or "default")

@@ -2,6 +2,30 @@
  "host": "127.0.0.1",
  "port": 8644,
  "token": "",
+ "profile": "",
+ "profiles": {
+  "test": {
+   "master_path": "test/master.json",
+   "indexes_dir": "test/indexes",
+   "state_dir": "test/state",
+   "log_dir": "test/logs",
+   "libraries": {
+    "test": "test/downloads"
+   },
+   "default_library": "test"
+  },
+  "prod": {
+   "master_path": "../PixivDownloaderScript/tag_sync/master.json",
+   "indexes_dir": "../PixivManager/indexes",
+   "state_dir": "state",
+   "log_dir": "logs",
+   "libraries": {
+    "ark": "E:/Pic/作品,角色,id作者Tag",
+    "tag": "D:/Airport/Downloads/tag"
+   },
+   "default_library": "ark"
+  }
+ },
  "master_path": "../PixivDownloaderScript/tag_sync/master.json",
  "indexes_dir": "../PixivManager/indexes",
  "state_dir": "state",
@@ -14,7 +38,8 @@
   "autostart": true,
   "referer": "https://www.pixiv.net/",
   "retry_wait": 2,
-  "max_tries": 5
+  "max_tries": 5,
+  "proxy": ""
  },
  "ffmpeg": "D:\\Software\\ffmpeg\\bin\\ffmpeg.exe",
  "pixiv": {

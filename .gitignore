@@ -3,3 +3,7 @@ state/
 logs/
 *.pyc
 __pycache__/
+test/master.json
+test/downloads/
+test/state/
+test/logs/
