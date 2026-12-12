@@ -25,6 +25,12 @@
 (function () {
     'use strict';
 
+    // 重复注入保护：油猴热重载 / 手动重跑会让整个 IIFE 再执行一次。
+    // mount() 有 #pgw-panel 保护不会重建 DOM，但 bootstrap 里的 setInterval 会无条件新建，
+    // 多个定时器 + 观察器叠加是内存与卡顿隐患。这里在最外层一次性拦住。
+    if (window.__pgwBooted) return;
+    window.__pgwBooted = true;
+
     // ===================== 配置 =====================
     const API_DEFAULTS = {
         base: 'http://127.0.0.1:8644',
@@ -42,6 +48,7 @@
         rowHeights: null,    // 各栏高度，null=用默认值
     };
     const POLL_INTERVAL = 1500;
+    const POLL_MAX_FAILS = 5;   // 连续失败到这个数就停轮询，避免网关不可达时无限重试
     // 与 CSS 对齐的尺寸基准（改样式时一起改）
     const CHIP_H = 23, CHIP_GAP = 4, CONTENT_PAD = 10;
     const LABEL_MIN = { other: 52, works: 102, characters: 77, preview: 56 };
@@ -1090,15 +1097,25 @@
 
         startPoll() {
             this.stopPoll();
+            let fails = 0;
             const tick = async () => {
                 if (!this.jobId) return;
                 const res = await API.get('/api/jobs/' + this.jobId);
                 if (res.ok && res.data && res.data.job) {
+                    fails = 0;
                     this.job = res.data.job;
                     this.renderJob();
                     if (['done', 'partial', 'failed'].includes(this.job.state)) {
                         this.stopPoll();
                         Store.loadStorage(true).then(() => markDownloaded(true));
+                        return;
+                    }
+                } else {
+                    // 网关不可达 / 响应异常：连续失败到上限就停，别无限发请求
+                    fails++;
+                    if (fails >= POLL_MAX_FAILS) {
+                        this.stopPoll();
+                        this.setStatus('任务状态查询连续失败 ' + fails + ' 次，已停止轮询（可重发任务）', 'bad');
                         return;
                     }
                 }
@@ -1470,6 +1487,11 @@
     // ===================== 已下载角标 =====================
     let badgeObserver = null;
     let badgeTimer = null;
+    let badgeHost = null;
+
+    function scanBadges() {
+        document.querySelectorAll('a[href*="/artworks/"]').forEach(markLink);
+    }
 
     function markLink(a) {
         const id = (a.getAttribute('href') || '').match(/\/artworks\/(\d+)/);
@@ -1477,22 +1499,33 @@
         const pages = Store.pagesOf(id[1]);
         if (!pages.length) return;
         if (a.querySelector('.pgw-badge')) return;
-        a.style.position = 'relative';
-        a.appendChild(el('span', 'pgw-badge', '已下'));
+        // 自己写入角标也是一次 childList mutation。先摘观察器再写，写完恢复，
+        // 否则观察器会把自己的写入当成页面变化，400ms 后再触发一轮全文档扫描（自激）。
+        if (badgeObserver) badgeObserver.disconnect();
+        try {
+            a.style.position = 'relative';
+            a.appendChild(el('span', 'pgw-badge', '已下'));
+        } finally {
+            if (badgeObserver) badgeObserver.observe(badgeHost, { childList: true, subtree: true });
+        }
     }
 
     function markDownloaded(force) {
         Store.loadStorage(force).then(() => {
-            document.querySelectorAll('a[href*="/artworks/"]').forEach(markLink);
+            scanBadges();
             if (!badgeObserver) {
                 badgeObserver = new MutationObserver(() => {
                     if (badgeTimer) return;
                     badgeTimer = setTimeout(() => {
                         badgeTimer = null;
-                        document.querySelectorAll('a[href*="/artworks/"]').forEach(markLink);
-                    }, 400);
+                        scanBadges();
+                    }, 800);
                 });
-                badgeObserver.observe(document.body, { childList: true, subtree: true });
+                // 只盯作品链接所在的容器，不盯整个 body。逐个验证候选里确实有作品链接，
+                // 避免选到不含链接的 <main> 导致角标永不更新；都不含则退到 body。
+                badgeHost = ['#root', 'main', 'article', 'body'].map(s => document.querySelector(s))
+                    .find(n => n && n.querySelector('a[href*="/artworks/"]')) || document.body;
+                badgeObserver.observe(badgeHost, { childList: true, subtree: true });
             }
         });
     }
@@ -1507,6 +1540,8 @@
     }
 
     async function bootstrap() {
+        // 防御：万一幂等标志被绕过，先清掉旧定时器再建，保证全局只有一个
+        if (window.__pgwTicker) clearInterval(window.__pgwTicker);
         panel.mount();
         await Store.loadMaster(true);
         panel.setDot(Store.master ? 'ok' : 'bad',
@@ -1520,7 +1555,7 @@
 
         let lastHref = location.href;
         let lastId = id;
-        setInterval(() => {
+        window.__pgwTicker = setInterval(() => {
             if (location.href === lastHref) return;
             lastHref = location.href;
             const now = artworkId();
