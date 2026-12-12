@@ -13,7 +13,8 @@
 <body>
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
-  点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。
+  点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -82,6 +83,7 @@
   };
 
   window.__gmStore = {};
+  window.__pgwLastPayload = null;
   window.GM_addStyle = (css) => {
     const s = document.createElement('style');
     s.textContent = css;
@@ -115,15 +117,29 @@
       return reply(200, { ok: true, op, category: cat, tag, newTag: p.newTag || null, count });
     }
     if (opt.url.includes('/api/master')) {
-      return reply(200, MASTER, 'X-Master-Version: test' + Object.keys(MASTER.works.options).length + '\r\nX-Inbox-Pending: 2\r\n');
+      const ver = 'test' + Object.keys(MASTER.works.options).length;
+      const inm = (opt.headers && (opt.headers['If-None-Match'] || opt.headers['if-none-match'])) || '';
+      if (inm && inm.replace(/^"|"$/g, '') === ver) return reply(304, null);
+      return reply(200, MASTER, 'X-Master-Version: ' + ver + '\r\nX-Inbox-Pending: 2\r\n');
     }
     if (opt.url.includes('/api/storage')) {
       return reply(200, { asOf: '2026-12-10T16:00:00+08:00', works: { '125068140': [0] } });
     }
     if (opt.url.includes('/api/jobs/')) {
-      return reply(200, { ok: true, job: { state: 'running', plan: [ { page: 0, state: 'downloading', name: 'x' } ] } });
+      let job = { state: 'running', plan: [ { page: 0, state: 'downloading', name: 'x' } ] };
+      if (location.hash.includes('done=1')) {
+        job = { state: 'done', plan: [0, 1, 2].map(p => ({ page: p, state: 'complete', name: 'x' })) };
+      } else if (location.hash.includes('partial=1')) {
+        job = { state: 'partial', error: 'ARIA2: 1 页失败', plan: [
+          { page: 0, state: 'complete', name: 'x' },
+          { page: 1, state: 'error', name: 'x' },
+          { page: 2, state: 'skipped_downloaded', name: 'x' },
+        ] };
+      }
+      return reply(200, { ok: true, job });
     }
     if (opt.url.includes('/api/jobs')) {
+      window.__pgwLastPayload = JSON.parse(opt.data || '{}');
       return reply(202, { ok: true, jobId: 'jt1', state: 'queued' });
     }
     return reply(404, { ok: false });
@@ -264,6 +280,102 @@
         setTimeout(step, 120);
       };
       step();
+      return;
+    }
+    if (location.hash.includes('fullpages=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=pages]').click();
+        setTimeout(() => {
+          document.querySelector('[data-act=page-all]').click();
+          setTimeout(() => {
+            document.querySelector('[data-act=send]').click();
+            setTimeout(() => {
+              const all = JSON.stringify((window.__pgwLastPayload || {}).pages);
+              document.querySelector('[data-act=page-none]').click();
+              setTimeout(() => {
+                document.querySelector('[data-act=send]').click();
+                setTimeout(() => {
+                  const none = JSON.stringify((window.__pgwLastPayload || {}).pages);
+                  document.title = 'FULL=' + all + ' NONE=' + none
+                    + ' BTN=' + document.querySelector('[data-act=pages]').textContent;
+                }, 260);
+              }, 120);
+            }, 260);
+          }, 120);
+        }, 120);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('pages=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=pages]').click();
+        setTimeout(() => {
+          const pickPage = (i) => {
+            const b = [...document.querySelectorAll('.pgw-page')][i];
+            if (b) b.click();
+          };
+          pickPage(0);   // renderPages 会重建按钮，不能复用旧节点
+          pickPage(2);
+          setTimeout(() => {
+            document.querySelector('[data-act=send]').click();
+            setTimeout(() => {
+              const p = window.__pgwLastPayload || {};
+              document.title = 'PAGES=' + (p.pages || []).join(',')
+                + ' BTN=' + document.querySelector('[data-act=pages]').textContent
+                + ' LABEL=' + [...document.querySelectorAll('.pgw-page')].map(b => b.textContent).join('|');
+            }, 260);
+          }, 120);
+        }, 120);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('pagesdone=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=pages]').click();
+        setTimeout(() => {
+          const pickPage = (i) => {
+            const b = [...document.querySelectorAll('.pgw-page')][i];
+            if (b) b.click();
+          };
+          pickPage(0);
+          pickPage(2);
+          setTimeout(() => {
+            document.querySelector('[data-act=send]').click();
+            setTimeout(() => {
+              const labels = [...document.querySelectorAll('.pgw-page')].map(b => b.textContent).join('|');
+              const status = document.querySelector('[data-role=status]').textContent;
+              const p = window.__pgwLastPayload || {};
+              document.title = 'DONE=' + labels + ' STATUS=' + status
+                + ' SEND=' + (p.pages || []).join(',');
+            }, 700);
+          }, 120);
+        }, 120);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('partial=1') && !location.hash.includes('pagesdone=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=pages]').click();
+        setTimeout(() => {
+          document.querySelector('[data-act=send]').click();
+          setTimeout(() => {
+            const st = document.querySelector('[data-role=status]');
+            document.title = 'PARTIAL=' + st.textContent + ' TONE=' + st.className
+              + ' LABEL=' + [...document.querySelectorAll('.pgw-page')].map(b => b.textContent).join('|');
+          }, 700);
+        }, 120);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('save=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=settings]').click();
+        document.querySelector('[data-act=save]').click();
+        setTimeout(() => {
+          document.title = 'SYNC=' + document.querySelector('[data-role=sync]').textContent
+            + ' STATUS=' + document.querySelector('[data-role=status]').textContent;
+        }, 320);
+      }, 300);
       return;
     }
     if (wantWork) {

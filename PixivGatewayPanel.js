@@ -163,6 +163,7 @@
     const Store = {
         master: null,
         masterVersion: '',
+        masterSyncedAt: 0,
         masterError: '',
         pendingInbox: 0,
         storage: null,
@@ -174,6 +175,7 @@
                 if (cached && cached.data) {
                     this.master = cached.data;
                     this.masterVersion = cached.version || '';
+                    this.masterSyncedAt = cached.at || 0;
                 }
             }
             // 换页等非强制路径只用内存/GM 缓存，不再每次拉母本
@@ -181,6 +183,7 @@
             const headers = this.masterVersion ? { 'If-None-Match': '"' + this.masterVersion + '"' } : {};
             const res = await API.get('/api/master', headers);
             if (res.status === 304) {
+                this.masterSyncedAt = Date.now();
                 this.masterError = '';
                 return true;   // 版本没变，缓存继续用，不重绘
             }
@@ -190,6 +193,7 @@
             }
             this.master = res.data;
             this.masterVersion = res.version || '';
+            this.masterSyncedAt = Date.now();
             this.pendingInbox = Number(res.pending || 0);
             this.masterError = '';
             saveJson('pgw_master', { at: Date.now(), data: res.data, version: this.masterVersion });
@@ -406,6 +410,9 @@
             this.addDraft = '';      // 输入框草稿，重绘后保留
             this.press = null;       // 长按手势 {cat, tag, timer, x, y}
             this.menu = null;        // 当前打开的标签操作菜单
+            this.pageOpen = false;   // 页码区默认折叠
+            this.selectedPages = new Set();  // 空 = 全量；满选也按全量下发
+            this.donePages = new Set();      // 任务成功后在页码前显示 ✓
             this.dragEl = null;
             this.dragKey = null;
             this.ui = Object.assign({}, UI_DEFAULTS, loadJson('pgw_ui', {}));
@@ -421,6 +428,7 @@
                     <span class="pgw-title">自定义选择面板</span>
                     <span class="pgw-dot" data-role="dot" title="网关状态"></span>
                     <span class="pgw-workid" data-role="workid"></span>
+                    <span class="pgw-sync" data-role="sync" title="母本最近一次同步时间"></span>
                     <span class="pgw-spacer"></span>
                     <button class="pgw-hbtn pgw-fold" data-act="collapse" title="折叠 / 展开面板">折叠</button>
                     <button class="pgw-hbtn" data-act="close" title="关闭">×</button>
@@ -432,7 +440,15 @@
                     <div class="pgw-actions">
                         <button class="pgw-primary" data-act="send">发送到网关</button>
                         <button data-act="settings" title="网关设置">⚙ 设置</button>
-                        <span class="pgw-action-slot" title="预留：仅下载当前页"></span>
+                        <button data-act="pages" title="展开 / 收起页码选择">页码 ▾</button>
+                    </div>
+                    <div class="pgw-pages" data-role="pages" hidden>
+                        <div class="pgw-pages-bar">
+                            <button data-act="page-all" title="选中全部页码">全选</button>
+                            <button data-act="page-none" title="清空页码选择（发送时按全量）">全不选</button>
+                            <span class="pgw-pages-hint" data-role="pages-hint"></span>
+                        </div>
+                        <div class="pgw-pages-list" data-role="pages-list"></div>
                     </div>
                     <div class="pgw-status" data-role="status"></div>
                     <div class="pgw-check" data-role="check"></div>
@@ -861,6 +877,9 @@
             this.jobId = null;
             this.check = null;
             this.stopPoll();
+            this.pageOpen = false;
+            this.selectedPages.clear();
+            this.donePages.clear();
             Naming.clearAll();
             Naming.setActiveWork(UNCAT);
             this.render();
@@ -889,11 +908,11 @@
             Naming.clearAll();
             Naming.setActiveWork(UNCAT);
             this.check = null;
-            const hits = Naming.autoSelect(this.meta);
+            Naming.autoSelect(this.meta);
             const firstWork = Naming.order.find(x => x.cat === 'works');
             if (firstWork) Naming.setActiveWork(firstWork.tag);
-            this.setStatus(hits.length ? ('按映射预选 ' + hits.length + ' 项') : '没有匹配到标签',
-                hits.length ? 'ok' : '');
+            // 自动匹配结果直接体现在预览与选中状态里，status 行只留即时反馈（提交/复核/任务终态等）
+            this.setStatus('', '');
             this.render();
             markDownloaded();
         }
@@ -967,7 +986,7 @@
             }
         }
 
-        action(act) {
+        action(act, node) {
             switch (act) {
                 case 'close':
                     this.root.style.display = 'none';
@@ -1004,12 +1023,34 @@
                         this.setDot(ok ? 'ok' : 'bad', ok ? '网关已连接' : Store.masterError);
                         this.render();
                     });
-                    this.setStatus('设置已保存', 'ok');
                     return;
                 }
                 case 'copy':
                     this.copyName();
                     return;
+                case 'pages':
+                    this.pageOpen = !this.pageOpen;
+                    this.renderPages();
+                    return;
+                case 'page-all': {
+                    const n = this.pageCount();
+                    this.selectedPages = new Set(Array.from({ length: n }, (_, i) => i));
+                    this.renderPages();
+                    return;
+                }
+                case 'page-none':
+                    this.selectedPages.clear();
+                    this.renderPages();
+                    return;
+                case 'page': {
+                    if (!node || node.dataset.page === undefined) return;
+                    const page = Number(node.dataset.page);
+                    if (!Number.isInteger(page) || page < 0 || page >= this.pageCount()) return;
+                    if (this.selectedPages.has(page)) this.selectedPages.delete(page);
+                    else this.selectedPages.add(page);
+                    this.renderPages();
+                    return;
+                }
                 case 'send':
                     this.send();
                     return;
@@ -1057,16 +1098,27 @@
             ta.remove();
         }
 
+        pageCount() {
+            if (!this.meta) return 0;
+            if (this.meta.type === 'ugoira') return 1;
+            return Math.max(0, Number(this.meta.pageCount || 0));
+        }
+
         async send(overrideName) {
             if (this.busy) return;
             if (!this.meta) {
                 this.setStatus('还没有作品信息，先打开一个作品页', 'bad');
                 return;
             }
+            // 只发真子集；未选或全选都发空数组，网关按全量处理（与「全不选也全量」一致）
+            const total = this.pageCount();
+            const chosen = [...this.selectedPages]
+                .filter(p => Number.isInteger(p) && p >= 0 && p < total)
+                .sort((a, b) => a - b);
             const payload = {
                 workId: this.meta.workId,
                 filename: overrideName || Naming.filename(this.meta),
-                pages: 'all',
+                pages: (chosen.length === 0 || chosen.length === total) ? [] : chosen,
             };
             if (API.cfg.library) payload.library = API.cfg.library;
             if (API.cfg.force) payload.force = true;
@@ -1107,6 +1159,7 @@
                     this.renderJob();
                     if (['done', 'partial', 'failed'].includes(this.job.state)) {
                         this.stopPoll();
+                        this.markDonePages(this.job);
                         Store.loadStorage(true).then(() => markDownloaded(true));
                         return;
                     }
@@ -1136,12 +1189,23 @@
             this.renderMeta();
             this.renderRows();
             this.renderCheck();
+            this.renderPages();
         }
 
         renderHead() {
             const workid = $('[data-role=workid]', this.root);
             if (workid) workid.textContent = this.meta ? '#' + this.meta.workId : '';
-
+            const sync = $('[data-role=sync]', this.root);
+            if (!sync) return;
+            const at = Store.masterSyncedAt;
+            if (!at) {
+                sync.textContent = '';
+                sync.title = '尚未同步母本';
+                return;
+            }
+            const d = new Date(at);
+            sync.textContent = '最新同步于:' + d.toLocaleTimeString('zh-CN', { hour12: false });
+            sync.title = '母本最近一次同步：' + d.toLocaleString('zh-CN', { hour12: false });
         }
 
         renderMeta() {
@@ -1440,6 +1504,61 @@
             return box;
         }
 
+        // 页码区：默认折叠；页码与文件名一致，从 0 开始。空选/满选都按全量下发。
+        renderPages() {
+            const box = $('[data-role=pages]', this.root);
+            if (!box) return;
+            box.hidden = !this.pageOpen;
+            const toggle = $('[data-act=pages]', this.root);
+            if (toggle) {
+                toggle.textContent = this.pageOpen ? '页码 ▴' : '页码 ▾';
+                toggle.title = this.pageOpen ? '收起页码选择' : '展开页码选择';
+                toggle.classList.toggle('on', this.pageOpen);
+            }
+            const list = $('[data-role=pages-list]', this.root);
+            if (!list) return;
+            list.textContent = '';
+            const total = this.pageCount();
+            if (!total) {
+                list.appendChild(el('span', 'pgw-empty', '还没有作品信息'));
+                return;
+            }
+            for (let p = 0; p < total; p++) {
+                const b = el('button', 'pgw-page', (this.donePages.has(p) ? '✓' : '') + p);
+                b.dataset.act = 'page';
+                b.dataset.page = String(p);
+                b.classList.toggle('on', this.selectedPages.has(p));
+                b.classList.toggle('done', this.donePages.has(p));
+                b.title = this.donePages.has(p)
+                    ? '页码 ' + p + '：已成功下载，可再次点击选中'
+                    : '选中页码 ' + p + '（不选或全选都按全量）';
+                list.appendChild(b);
+            }
+            const hint = $('[data-role=pages-hint]', this.root);
+            if (hint) {
+                hint.textContent = this.selectedPages.size
+                    ? `已选 ${this.selectedPages.size}/${total}`
+                    : `未选 = 全部（${total} 页）`;
+            }
+        }
+
+        // 任务终态：成功页打 ✓（动图固定 p0 也照此显示）；失败页保持原样。
+        markDonePages(job) {
+            const okStates = new Set(['complete', 'renamed', 'skipped_exists', 'skipped_downloaded']);
+            const pages = new Set();
+            (job.plan || []).forEach(p => {
+                if (okStates.has(p.state)) pages.add(Number(p.page));
+            });
+            if (job.state === 'done' && !pages.size) {
+                const total = this.pageCount();
+                for (let p = 0; p < total; p++) pages.add(p);
+            }
+            pages.forEach(p => {
+                if (Number.isInteger(p) && p >= 0) this.donePages.add(p);
+            });
+            this.renderPages();
+        }
+
         renderCheck() {
             const box = $('[data-role=check]', this.root);
             if (!box) return;
@@ -1469,11 +1588,13 @@
             const job = this.job;
             if (!job) return;
             const stateLabel = { queued: '排队', running: '下载中', done: '完成', partial: '部分完成', failed: '失败' };
-            const mark = { pending: '·', downloading: '↓', complete: '✓', converting: '转', renamed: '改', skipped_exists: '已存在', skipped_downloaded: '已下载', error: '×', timeout: '⌛' };
-            const parts = (job.plan || []).map(p => `${mark[p.state] || p.state} p${p.page}`);
-            let text = (stateLabel[job.state] || job.state) + (parts.length ? '  ' + parts.join(' ') : '');
+            // 页码进度改在页码区用 ✓ 表示，status 行只留终态与错误，不再拼 p0/p1…
+            let text = stateLabel[job.state] || job.state;
             if (job.error) text += '  ' + job.error;
-            this.setStatus(text, job.state === 'failed' ? 'bad' : (job.state === 'done' ? 'ok' : ''));
+            const tone = job.state === 'failed' ? 'bad'
+                : job.state === 'done' ? 'ok'
+                : job.state === 'partial' ? 'warn' : '';
+            this.setStatus(text, tone);
         }
 
         setDot(tone, title) {
@@ -1583,6 +1704,8 @@
     .pgw-dot{width:7px;height:7px;border-radius:50%;background:#777;flex:0 0 auto}
     .pgw-dot.ok{background:#4caf50}.pgw-dot.bad{background:#e05252}
     .pgw-workid{color:#8ab4dc;font-size:11px}
+    .pgw-sync{color:#8a8a8a;font-size:10px;white-space:nowrap;overflow:hidden;
+        text-overflow:ellipsis;max-width:132px}
     .pgw-spacer{flex:1}
     .pgw-hbtn{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);color:#bbb;
         border-radius:4px;font-size:11px;padding:2px 5px;cursor:pointer;line-height:1.4;white-space:nowrap}
@@ -1673,16 +1796,32 @@
     .pgw-drag-x:hover{color:#fff}
     .pgw-sep{color:#666}
     .pgw-actions{display:flex;gap:5px}
-    .pgw-actions button,.pgw-action-slot{flex:1 1 0;min-width:0;background:rgba(255,255,255,.08);
-        border:1px solid rgba(255,255,255,.16);color:#ddd;border-radius:5px;padding:5px 6px;
+    .pgw-actions button{flex:1 1 0;min-width:0;height:28px;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.16);color:#ddd;border-radius:5px;padding:0 4px;
         cursor:pointer;font-size:12px;white-space:nowrap}
     .pgw-actions button:hover{border-color:rgba(255,255,255,.32)}
-    .pgw-actions .pgw-primary{flex:2 1 0;background:rgba(74,158,255,.28);
+    .pgw-actions button.on{background:rgba(74,158,255,.3);border-color:rgba(74,158,255,.6);color:#dceeff}
+    .pgw-actions .pgw-primary{background:rgba(74,158,255,.28);
         border-color:rgba(74,158,255,.55);color:#e6f2ff}
-    .pgw-action-slot{border-style:dashed;opacity:.45;cursor:default}
-    .pgw-actions button[data-act=settings]{flex:1 1 0}
+    .pgw-pages[hidden]{display:none}
+    .pgw-pages{border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:5px;
+        display:flex;flex-direction:column;gap:5px;background:rgba(0,0,0,.16)}
+    .pgw-pages-bar{display:flex;align-items:center;gap:5px}
+    .pgw-pages-bar button{flex:0 0 auto;height:22px;min-width:48px;padding:0 6px;border-radius:4px;
+        border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#ddd;
+        cursor:pointer;font-size:11px}
+    .pgw-pages-bar button:hover{border-color:rgba(255,255,255,.34)}
+    .pgw-pages-hint{flex:1;text-align:right;color:#888;font-size:10px;white-space:nowrap}
+    .pgw-pages-list{display:flex;flex-wrap:wrap;gap:4px}
+    .pgw-page{width:30px;height:22px;padding:0 2px;border-radius:4px;
+        border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#ddd;
+        cursor:pointer;font-size:11px;text-align:center}
+    .pgw-page:hover{border-color:rgba(255,255,255,.36)}
+    .pgw-page.on{background:rgba(230,170,50,.28);border-color:rgba(230,170,50,.7);color:#ffd48a}
+    .pgw-page.done{background:rgba(45,125,45,.6);border-color:rgba(120,220,120,.7);color:#f0fff0}
+    .pgw-page.done.on{box-shadow:inset 0 0 0 1px rgba(255,212,138,.85)}
     .pgw-status{font-size:11px;color:#bbb;min-height:16px;padding:0 2px}
-    .pgw-status.ok{color:#7ed37e}.pgw-status.bad{color:#ff8080}
+    .pgw-status.ok{color:#7ed37e}.pgw-status.bad{color:#ff8080}.pgw-status.warn{color:#ffd48a}
     .pgw-err{color:#ff9a9a;font-size:11px}
     .pgw-suggest{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px;color:#ddd}
     .pgw-suggest button{background:rgba(74,158,255,.25);border:1px solid rgba(74,158,255,.5);color:#cfe6ff;
