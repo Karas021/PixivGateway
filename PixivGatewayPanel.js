@@ -118,7 +118,7 @@
             saveJson('pgw_api', this.cfg);
         },
 
-        request(method, path, body) {
+        request(method, path, body, extraHeaders) {
             const url = this.cfg.base.replace(/\/+$/, '') + path;
             return new Promise((resolve) => {
                 GM_xmlhttpRequest({
@@ -126,6 +126,7 @@
                     url,
                     headers: Object.assign(
                         { 'Content-Type': 'application/json' },
+                        extraHeaders || {},
                         this.cfg.token ? { 'X-Token': this.cfg.token } : {}
                     ),
                     data: body === undefined ? undefined : JSON.stringify(body),
@@ -147,7 +148,7 @@
             });
         },
 
-        get(path) { return this.request('GET', path); },
+        get(path, headers) { return this.request('GET', path, undefined, headers); },
         post(path, body) { return this.request('POST', path, body); },
     };
 
@@ -161,12 +162,21 @@
         storageAt: 0,
 
         async loadMaster(force) {
-            const cached = loadJson('pgw_master', null);
-            if (cached && cached.data) {
-                this.master = cached.data;
-                this.masterVersion = cached.version || '';
+            if (!this.master) {
+                const cached = loadJson('pgw_master', null);
+                if (cached && cached.data) {
+                    this.master = cached.data;
+                    this.masterVersion = cached.version || '';
+                }
             }
-            const res = await API.get('/api/master');
+            // 换页等非强制路径只用内存/GM 缓存，不再每次拉母本
+            if (!force) return !!this.master;
+            const headers = this.masterVersion ? { 'If-None-Match': '"' + this.masterVersion + '"' } : {};
+            const res = await API.get('/api/master', headers);
+            if (res.status === 304) {
+                this.masterError = '';
+                return true;   // 版本没变，缓存继续用，不重绘
+            }
             if (!res.ok || !res.data) {
                 this.masterError = res.error || ('HTTP ' + res.status);
                 return false;
@@ -661,8 +671,9 @@
             Naming.setActiveWork(UNCAT);
             this.render();
 
-            const ok = await Store.loadMaster();
-            this.setDot(ok ? 'ok' : 'bad', ok ? '网关已连接' : (Store.masterError || '网关未连接'));
+            // 母本只在启动 / 保存设置时拉取（带 ETag），换页直接用缓存
+            this.setDot(Store.master ? 'ok' : 'bad',
+                Store.master ? '网关已连接' : (Store.masterError || '网关未连接'));
 
             try {
                 this.meta = await fetchMeta(workId);
@@ -709,14 +720,21 @@
             if (chars) chars.scrollTo({ top: 0 });
         }
 
-        // 新标签：目前纯本地加入选择。注意后端 /api/naming 只收「pixivTag→母本已有规范名」的映射，
-        // 不接受凭空造白名单外的新 tag；将来若要让这里的输入能入库，需先扩展母本或新增接口。
-        commitAdd(cat, raw) {
+        // 新标签：写母本（/api/master-tag），删改的旧标签由后端记入丢弃 JSON。
+        // 网关不支持时退回纯本地加入，并明确提示——本地 tag 提交会被 UNKNOWN_TAG 拒绝。
+        async commitAdd(cat, raw) {
             const name = sanitizeSegment(raw);
             this.cancelAdd(false);
-            if (name) {
+            if (!name) { this.render(); return; }
+            const res = await API.post('/api/master-tag', { op: 'add', category: cat, tag: name });
+            if (res.ok && res.data && res.data.ok) {
+                await Store.loadMaster(true);
                 Naming.add(cat, name);
-                this.setStatus('已在本分类加入：' + name + '（本地，未提交后端）', '');
+                this.setStatus('已写入母本：' + name
+                    + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else {
+                Naming.add(cat, name);
+                this.setStatus('网关未接受，已本地加入：' + name + '（提交会被复核拒绝）', 'bad');
             }
             this.render();
         }
@@ -1053,14 +1071,13 @@
 
             if (cat === 'characters') {
                 const membership = master.membership || {};
-                const known = new Set();
-                Object.keys(membership).forEach(w => (membership[w] || []).forEach(c => known.add(c)));
                 if (Naming.activeWork && Naming.activeWork !== UNCAT) {
                     // 具体作品下只列该作品成员；无归属角色统一收进「未分类」，不在这里掺和
                     const allowed = new Set(membership[Naming.activeWork] || []);
                     tags = tags.filter(t => allowed.has(t));
                 } else {
-                    // 未分类：只列没在 membership 里挂作品的角色，避免上千个角色堆一起
+                    // 未分类：只列没有「有效归属作品」的角色（作品已删的不算归属）
+                    const known = this.knownCharacters(master);
                     tags = tags.filter(t => !known.has(t));
                 }
             }
@@ -1106,12 +1123,23 @@
             return chip;
         }
 
+        // 已删作品（works.options 里没了）的 membership 仍留在母本里，但那不算「已归属」：
+        // 其角色应落到未分类。计数只认仍在 works.options 里的作品。
+        knownCharacters(master) {
+            const works = ((master.works || {}).options) || {};
+            const membership = master.membership || {};
+            const known = new Set();
+            Object.keys(membership).forEach(w => {
+                if (!Object.prototype.hasOwnProperty.call(works, w)) return;
+                (membership[w] || []).forEach(c => known.add(c));
+            });
+            return known;
+        }
+
         uncategorizedCharacters() {
             const master = Store.master;
             if (!master) return [];
-            const membership = master.membership || {};
-            const known = new Set();
-            Object.keys(membership).forEach(w => (membership[w] || []).forEach(c => known.add(c)));
+            const known = this.knownCharacters(master);
             return Object.keys(((master.characters || {}).options) || {}).filter(t => !known.has(t));
         }
 

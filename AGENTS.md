@@ -9,6 +9,7 @@
 | 加/改接口、鉴权、状态码 | `server.py`（`Handler._dispatch`） |
 | 改文件名复核规则（白名单/appends/扩展名） | `gateway/naming.py`（规则须与 `PixivManager/parser/FileNameParser` 同语义） |
 | 母本字段变化 / inbox 叠加方式 | `gateway/master.py` + `gateway/inbox.py` |
+| 面板增删/改名 tag、丢弃记录 | `gateway/master_edit.py`（`POST /api/master-tag`） |
 | pixiv 接口变化（原图 URL/动图帧） | `gateway/pixiv.py` |
 | aria2 参数、RPC | `gateway/aria2.py` |
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
@@ -19,8 +20,11 @@
 
 ## 硬约束
 
-1. **母本只读**：`master.json` 与 `pixiv_aliases.json` 只由 `PixivDownloaderScript/tag_sync.py` 写。本服务只往
-   `state/knowledge_inbox.jsonl` 追加，合并手工做。
+1. **母本写入口只有两个**：`PixivDownloaderScript/tag_sync.py` 与 `gateway/master_edit.py`（面板经
+   `POST /api/master-tag`）。`pixiv_aliases.json` 仍只由 tag_sync 写。删/改名的旧标签记入
+   `state/discarded.json`（与母本同构的局部 JSON，无时间戳、不表达 rename；add 同名时按记录恢复计数并清掉该条）；
+   缺失/空/格式错都重建，格式错另存 `.bad` 交人工合并。删除作品/角色时母本 `membership` 保留，
+   在 `master.retained` 标记以免 `tag_sync.py apply` 按孤儿清掉。
 2. **文件名入库前必须复核**（`naming.validate`），不允许「客户端给什么名就落什么名」。
 3. **动图只出 gif / APNG(.png)**：PixivManager 扩展名白名单只有 jpg/png/gif/jpeg，mp4/webp 会报错。
 4. **ffmpeg 7+ 语法**：`-fps_mode vfr`，不要写 `-vsync`（本机 ffmpeg 9 已移除该参数）。
@@ -70,8 +74,9 @@
     ffmpeg 只用于 gif 与 Pillow 缺失时的回退。
     ffmpeg 的 apng 编码器只出 rgba——`paletteuse` 的 pal8 会被还原，量化白做。`-fps_mode` 必须 `passthrough`
     （`vfr` 会丢帧）。`ugoira.max_width` 只缩不放。
-18. **未分类** = 没在 `membership` 里挂作品的角色，只作为作品列表最前面的视图分组（`UNCAT`），
-    不能进文件名、不能参与选中；具体作品视图只列该作品成员。
+18. **未分类** = 没有「有效归属作品」的角色，只作为作品列表最前面的视图分组（`UNCAT`），
+    不能进文件名、不能参与选中；具体作品视图只列该作品成员。有效 = 该作品仍在 `works.options` 中；
+    已从 works 删除但留在 `membership` 里的作品不算归属，其角色落入未分类。
 
 ## 提交纪律
 

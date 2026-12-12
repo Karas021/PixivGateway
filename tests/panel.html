@@ -94,6 +94,9 @@
       opt.onload && opt.onload({ status, responseText: JSON.stringify(body), responseHeaders: headers || '' });
     }, 20);
 
+    if (opt.url.includes('/api/master-tag')) {
+      return reply(200, { ok: true, op: 'add', category: 'other', tag: 'x', count: 1 });
+    }
     if (opt.url.includes('/api/master')) {
       return reply(200, MASTER, 'X-Master-Version: test123\r\nX-Inbox-Pending: 2\r\n');
     }

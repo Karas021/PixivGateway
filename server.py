@@ -16,7 +16,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from gateway import config, inbox, master, storage, util
+from gateway import config, inbox, master, master_edit, storage, util
 from gateway.aria2 import Aria2, Aria2Error
 from gateway.jobs import JobStore
 
@@ -95,8 +95,8 @@ class Handler(BaseHTTPRequestHandler):
                 return _send(self, 200, {
                     "service": "PixivGateway",
                     "endpoints": ["GET /api/master", "POST /api/jobs", "GET /api/jobs/{id}",
-                                  "GET /api/jobs", "POST /api/naming", "GET /api/storage",
-                                  "GET /api/health"],
+                                  "GET /api/jobs", "POST /api/naming", "POST /api/master-tag",
+                                  "GET /api/storage", "GET /api/health"],
                     "libraries": {k: str(v) for k, v in CFG.libraries.items()},
                 })
             if path == "/api/health" and method == "GET":
@@ -125,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                 return _send(self, 200, {"ok": True, "job": job})
             if path == "/api/naming" and method == "POST":
                 return self._naming()
+            if path == "/api/master-tag" and method == "POST":
+                return self._master_tag()
             if path == "/api/storage" and method == "GET":
                 return self._storage()
             return _send(self, 404, {"ok": False, "error": {
@@ -195,6 +197,11 @@ class Handler(BaseHTTPRequestHandler):
             body = {"ok": False, "error": {"code": e.code, "message": e.message}}
             body["error"].update(e.extra)
             return _send(self, e.status, body)
+        _send(self, 200, {"ok": True, **out})
+
+    def _master_tag(self):
+        payload = self._body()
+        out = master_edit.edit(CFG.state_dir, CFG.master_path, payload)
         _send(self, 200, {"ok": True, **out})
 
     def _storage(self):
@@ -275,6 +282,7 @@ def main():
                  "GET  /api/jobs/{id}     任务状态",
                  "GET  /api/jobs          最近任务",
                  "POST /api/naming        写入映射收件箱（仅 add）",
+                 "POST /api/master-tag   增删/改名母本 tag（删除项记入 discarded.json）",
                  "GET  /api/storage       库存（ledger + 旧索引）",
                  "GET  /api/health        存活探针"):
         util.log("  " + line)
