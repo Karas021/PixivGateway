@@ -15,7 +15,7 @@
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
-| 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验） |
+| 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
 | 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框，结果写进 title） |
 
 ## 硬约束
@@ -24,7 +24,8 @@
    `POST /api/master-tag`）。`pixiv_aliases.json` 仍只由 tag_sync 写。删/改名的旧标签记入
    `state/discarded.json`（与母本同构的局部 JSON，无时间戳、不表达 rename；add 同名时按记录恢复计数并清掉该条）；
    缺失/空/格式错都重建，格式错另存 `.bad` 交人工合并。删除作品/角色时母本 `membership` 保留，
-   在 `master.retained` 标记以免 `tag_sync.py apply` 按孤儿清掉。
+   在 `master.retained` 标记；`tag_sync.py` 的 `check_master` / `propagate_deletions` 已跳过 retained 的孤儿清理，
+   `apply` 时这些 membership 映射会保留。
 2. **文件名入库前必须复核**（`naming.validate`），不允许「客户端给什么名就落什么名」。
 3. **动图只出 gif / APNG(.png)**：PixivManager 扩展名白名单只有 jpg/png/gif/jpeg，mp4/webp 会报错。
 4. **ffmpeg 7+ 语法**：`-fps_mode vfr`，不要写 `-vsync`（本机 ffmpeg 9 已移除该参数）。

@@ -288,6 +288,17 @@
         clearCharacters() { this.clearCat('characters'); },
         setActiveWork(work) { this.activeWork = work; },
 
+        // 母本改名/删除后同步已选：选中项跟着走，删掉的作品退回未分类视图
+        rename(cat, oldTag, newTag) {
+            if (!newTag || oldTag === newTag) return;
+            this.order.forEach(x => { if (x.cat === cat && x.tag === oldTag) x.tag = newTag; });
+            if (cat === 'works' && this.activeWork === oldTag) this.activeWork = newTag;
+        },
+        remove(cat, tag) {
+            this.order = this.order.filter(x => !(x.cat === cat && x.tag === tag));
+            if (cat === 'works' && this.activeWork === tag) this.activeWork = UNCAT;
+        },
+
         // appends 联动：该出现的补齐并排到 key 前（与网关命名规则一致）
         orderedTags() {
             const master = Store.master;
@@ -386,6 +397,8 @@
             this.busy = false;
             this.addCat = null;      // 正在输入新标签的分类（null=无）
             this.addDraft = '';      // 输入框草稿，重绘后保留
+            this.press = null;       // 长按手势 {cat, tag, timer, x, y}
+            this.menu = null;        // 当前打开的标签操作菜单
             this.dragEl = null;
             this.dragKey = null;
             this.ui = Object.assign({}, UI_DEFAULTS, loadJson('pgw_ui', {}));
@@ -588,9 +601,183 @@
                 if (b) this.send(b.dataset.name);
             });
 
+            // 长按标签（含作品 tab）弹出编辑/删除；与单击选中、拖拽排序互不干扰
+            this.bindLongPress();
+
             this.makeDraggable();
             this.makeSortable();
             this.bindSplitters();
+        }
+
+        // ---------- 标签长按：编辑 / 删除 ----------
+        bindLongPress() {
+            const box = $('[data-role=rows]', this.root);
+            const LONG_MS = 480;
+            const chipOf = (target) => {
+                if (!target || !target.closest) return null;
+                const node = target.closest('.pgw-chip[data-cat][data-tag], .pgw-tab[data-cat][data-tag]');
+                return node && !node.classList.contains('pgw-tab-uncat') ? node : null;
+            };
+            const cancelPress = () => {
+                if (!this.press) return;
+                clearTimeout(this.press.timer);
+                this.press = null;
+            };
+
+            box.addEventListener('pointerdown', (e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                const chip = chipOf(e.target);
+                if (!chip) return;
+                cancelPress();
+                const cat = chip.dataset.cat;
+                const tag = chip.dataset.tag;
+                const x = e.clientX;
+                const y = e.clientY;
+                this.press = {
+                    x, y,
+                    timer: setTimeout(() => {
+                        this.press = null;
+                        this.openTagMenu(cat, tag, x, y);
+                    }, LONG_MS),
+                };
+            });
+            box.addEventListener('pointermove', (e) => {
+                if (!this.press) return;
+                if (Math.abs(e.clientX - this.press.x) > 8 || Math.abs(e.clientY - this.press.y) > 8) cancelPress();
+            });
+            ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => box.addEventListener(t, cancelPress));
+            // 长按后浏览器仍会补一个 click：吞掉它，避免误选中/误换页
+            box.addEventListener('click', (e) => {
+                if (!this.pressGuard) return;
+                this.pressGuard = false;
+                e.stopPropagation();
+                e.preventDefault();
+            }, true);
+            // 右键同样打开菜单（桌面端更顺手）
+            box.addEventListener('contextmenu', (e) => {
+                const chip = chipOf(e.target);
+                if (!chip) return;
+                e.preventDefault();
+                this.openTagMenu(chip.dataset.cat, chip.dataset.tag, e.clientX, e.clientY);
+            });
+        }
+
+        menuButton(label, cls) {
+            const b = el('button', 'pgw-tagmenu-btn' + (cls ? ' ' + cls : ''), label);
+            b.type = 'button';
+            return b;
+        }
+
+        openTagMenu(cat, tag, x, y) {
+            this.closeTagMenu();
+            this.pressGuard = true;
+            setTimeout(() => { this.pressGuard = false; }, 800);
+
+            const menu = el('div', 'pgw-tagmenu');
+            menu.setAttribute('data-role', 'tag-menu');
+            menu.appendChild(el('div', 'pgw-tagmenu-title', CAT_LABEL[cat] + ' · ' + tag));
+            const edit = this.menuButton('编辑');
+            edit.addEventListener('click', () => this.showTagEdit(menu, cat, tag));
+            const del = this.menuButton('删除', 'danger');
+            del.addEventListener('click', () => this.showTagDelete(menu, cat, tag));
+            menu.appendChild(edit);
+            menu.appendChild(del);
+            document.body.appendChild(menu);
+            this.menu = menu;
+            menu.style.left = clamp(x, 4, Math.max(4, window.innerWidth - (menu.offsetWidth || 150) - 4)) + 'px';
+            menu.style.top = clamp(y, 4, Math.max(4, window.innerHeight - (menu.offsetHeight || 90) - 4)) + 'px';
+
+            // 点菜单外关闭；延后一帧绑定，避免刚打开就被本次 pointerdown 关掉
+            const outside = (ev) => {
+                if (this.menu !== menu || menu.contains(ev.target)) return;
+                this.closeTagMenu();
+                document.removeEventListener('pointerdown', outside, true);
+            };
+            this.menuOutside = outside;
+            setTimeout(() => {
+                if (this.menu === menu) document.addEventListener('pointerdown', outside, true);
+            }, 0);
+        }
+
+        closeTagMenu() {
+            if (this.menuOutside) {
+                document.removeEventListener('pointerdown', this.menuOutside, true);
+                this.menuOutside = null;
+            }
+            if (this.menu) {
+                this.menu.remove();
+                this.menu = null;
+            }
+        }
+
+        showTagEdit(menu, cat, tag) {
+            menu.innerHTML = '';
+            menu.appendChild(el('div', 'pgw-tagmenu-title', '改名 · ' + tag));
+            const input = el('input', 'pgw-tagmenu-input');
+            input.type = 'text';
+            input.value = tag;
+            input.setAttribute('data-role', 'tag-edit-input');
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); this.commitTagRename(cat, tag, input.value); }
+                else if (e.key === 'Escape') { e.preventDefault(); this.closeTagMenu(); }
+            });
+            menu.appendChild(input);
+            const ok = this.menuButton('确定');
+            ok.addEventListener('click', () => this.commitTagRename(cat, tag, input.value));
+            const cancel = this.menuButton('取消');
+            cancel.addEventListener('click', () => this.closeTagMenu());
+            menu.appendChild(ok);
+            menu.appendChild(cancel);
+            input.focus();
+            input.select();
+        }
+
+        showTagDelete(menu, cat, tag) {
+            menu.innerHTML = '';
+            menu.appendChild(el('div', 'pgw-tagmenu-title', '删除 · ' + tag));
+            menu.appendChild(el('div', 'pgw-tagmenu-hint', cat === 'works'
+                ? '保留作品→角色映射，角色会落到未分类'
+                : '旧名与计数记入丢弃记录，可人工追回'));
+            const ok = this.menuButton('确认删除', 'danger');
+            ok.addEventListener('click', () => this.commitTagRemove(cat, tag));
+            const cancel = this.menuButton('取消');
+            cancel.addEventListener('click', () => this.closeTagMenu());
+            menu.appendChild(ok);
+            menu.appendChild(cancel);
+        }
+
+        async commitTagRename(cat, oldTag, raw) {
+            const name = sanitizeSegment(raw);
+            this.closeTagMenu();
+            if (!name || name === oldTag) { this.render(); return; }
+            const res = await API.post('/api/master-tag', {
+                op: 'rename', category: cat, tag: oldTag, newTag: name,
+            });
+            if (res.ok && res.data && res.data.ok) {
+                Naming.rename(cat, oldTag, name);
+                this.check = null;
+                await Store.loadMaster(true);
+                this.setStatus('已改名：' + oldTag + ' → ' + name
+                    + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else {
+                this.setStatus('改名失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
+            }
+            this.render();
+        }
+
+        async commitTagRemove(cat, tag) {
+            this.closeTagMenu();
+            const res = await API.post('/api/master-tag', { op: 'remove', category: cat, tag });
+            if (res.ok && res.data && res.data.ok) {
+                Naming.remove(cat, tag);
+                this.check = null;
+                await Store.loadMaster(true);
+                this.setStatus('已从母本删除：' + tag
+                    + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else {
+                this.setStatus('删除失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
+            }
+            this.render();
         }
 
         makeDraggable() {
@@ -1040,7 +1227,7 @@
             const plus = el('button', 'pgw-tool pgw-add-btn', '+');
             plus.dataset.tool = 'add';
             plus.dataset.cat = cat;
-            plus.title = '在「' + CAT_LABEL[cat] + '」增加一个标签（本地）';
+            plus.title = '在「' + CAT_LABEL[cat] + '」增加一个标签（写入母本）';
             plus.classList.toggle('on', this.addCat === cat);
             box.appendChild(plus);
             if (this.addCat === cat) {
@@ -1162,6 +1349,8 @@
             const chip = el('button', 'pgw-tab');
             chip.dataset.act = 'work';
             chip.dataset.work = tag;
+            chip.dataset.cat = 'works';
+            chip.dataset.tag = tag;
             chip.classList.toggle('on', Naming.has('works', tag));
             chip.classList.toggle('active-page', Naming.activeWork === tag);
             chip.appendChild(el('span', 'pgw-tab-name', tag));
@@ -1417,6 +1606,20 @@
     .pgw-circle.on{background:rgba(45,125,45,.9);border-color:rgba(160,240,160,.8);color:#fff}
     .pgw-tab.active-page{box-shadow:inset 0 0 0 1px rgba(74,158,255,.75)}
     .pgw-tab-uncat{border-style:dashed;color:#c8c8c8}
+    .pgw-tagmenu{position:fixed;z-index:2147483640;min-width:132px;
+        background:rgba(35,35,38,.98);border:1px solid rgba(255,255,255,.22);border-radius:6px;
+        box-shadow:0 8px 24px rgba(0,0,0,.55);padding:5px;display:flex;flex-direction:column;gap:4px}
+    .pgw-tagmenu-title{color:#9fcdf5;font-size:11px;padding:0 3px 3px;
+        border-bottom:1px solid rgba(255,255,255,.1);max-width:240px;
+        overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .pgw-tagmenu-btn{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);
+        color:#ddd;border-radius:4px;padding:4px 8px;cursor:pointer;font-size:11px;text-align:left}
+    .pgw-tagmenu-btn:hover{border-color:rgba(255,255,255,.38);background:rgba(255,255,255,.14)}
+    .pgw-tagmenu-btn.danger{color:#ffb2b2;border-color:rgba(255,120,120,.32)}
+    .pgw-tagmenu-btn.danger:hover{background:rgba(255,80,80,.2)}
+    .pgw-tagmenu-input{width:100%;height:23px;padding:0 5px;border-radius:4px;
+        border:1px solid rgba(74,158,255,.55);background:rgba(0,0,0,.3);color:#eee;font-size:11px;outline:none}
+    .pgw-tagmenu-hint{color:#9a9a9a;font-size:10px;padding:0 3px}
     .pgw-empty{color:#777;font-size:11px;padding:2px}
     .pgw-scope{flex:0 0 100%;color:#7f9db8;font-size:10px;padding:0 1px 1px}
     .pgw-preview{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;overflow-y:auto;overflow-x:hidden}

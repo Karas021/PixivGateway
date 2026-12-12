@@ -95,10 +95,27 @@
     }, 20);
 
     if (opt.url.includes('/api/master-tag')) {
-      return reply(200, { ok: true, op: 'add', category: 'other', tag: 'x', count: 1 });
+      const p = JSON.parse(opt.data || '{}');
+      const cat = p.category, tag = p.tag, op = p.op || 'add';
+      const opts = ((MASTER[cat] || {}).options || {});
+      let count = 1;
+      if (op === 'add') {
+        count = 1; opts[tag] = count;
+      } else if (op === 'remove') {
+        count = opts[tag] == null ? 0 : opts[tag]; delete opts[tag];
+        MASTER.retained = MASTER.retained || {};
+        (MASTER.retained[cat] = MASTER.retained[cat] || []).push(tag);
+      } else if (op === 'rename') {
+        count = opts[tag] == null ? 0 : opts[tag];
+        delete opts[tag]; opts[p.newTag] = count;
+        if (cat === 'works' && MASTER.membership[tag]) {
+          MASTER.membership[p.newTag] = MASTER.membership[tag]; delete MASTER.membership[tag];
+        }
+      }
+      return reply(200, { ok: true, op, category: cat, tag, newTag: p.newTag || null, count });
     }
     if (opt.url.includes('/api/master')) {
-      return reply(200, MASTER, 'X-Master-Version: test123\r\nX-Inbox-Pending: 2\r\n');
+      return reply(200, MASTER, 'X-Master-Version: test' + Object.keys(MASTER.works.options).length + '\r\nX-Inbox-Pending: 2\r\n');
     }
     if (opt.url.includes('/api/storage')) {
       return reply(200, { asOf: '2026-12-10T16:00:00+08:00', works: { '125068140': [0] } });
