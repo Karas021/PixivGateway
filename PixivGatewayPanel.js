@@ -374,6 +374,8 @@
             this.search = '';
             this.check = null;
             this.busy = false;
+            this.addCat = null;      // 正在输入新标签的分类（null=无）
+            this.addDraft = '';      // 输入框草稿，重绘后保留
             this.dragEl = null;
             this.dragKey = null;
             this.ui = Object.assign({}, UI_DEFAULTS, loadJson('pgw_ui', {}));
@@ -390,8 +392,6 @@
                     <span class="pgw-dot" data-role="dot" title="网关状态"></span>
                     <span class="pgw-workid" data-role="workid"></span>
                     <span class="pgw-spacer"></span>
-                    <button class="pgw-hbtn" data-act="clear-all" title="清空全部选中">全部清空</button>
-                    <button class="pgw-hbtn" data-act="settings" title="网关设置">⚙</button>
                     <button class="pgw-hbtn pgw-fold" data-act="collapse" title="折叠 / 展开面板">折叠</button>
                     <button class="pgw-hbtn" data-act="close" title="关闭">×</button>
                 </div>
@@ -401,7 +401,8 @@
                     <div class="pgw-rows" data-role="rows"></div>
                     <div class="pgw-actions">
                         <button class="pgw-primary" data-act="send">发送到网关</button>
-                        <button data-act="copy">复制文件名</button>
+                        <button data-act="settings" title="网关设置">⚙ 设置</button>
+                        <span class="pgw-action-slot" title="预留：仅下载当前页"></span>
                     </div>
                     <div class="pgw-status" data-role="status"></div>
                     <div class="pgw-check" data-role="check"></div>
@@ -671,20 +672,31 @@
                 this.render();
                 return;
             }
+            this.autoMatch();
+        }
+
+        // 按当前作品标签 + 母本映射重新选中（打开新作品页与「重新匹配」共用同一逻辑）
+        autoMatch() {
+            if (!this.meta) {
+                this.setStatus('还没有作品信息，无法匹配', 'bad');
+                return;
+            }
+            Naming.clearAll();
+            Naming.setActiveWork(UNCAT);
+            this.check = null;
             const hits = Naming.autoSelect(this.meta);
             const firstWork = Naming.order.find(x => x.cat === 'works');
             if (firstWork) Naming.setActiveWork(firstWork.tag);
-            if (hits.length) this.setStatus('按映射预选 ' + hits.length + ' 项', 'ok');
+            this.setStatus(hits.length ? ('按映射预选 ' + hits.length + ' 项') : '没有匹配到标签',
+                hits.length ? 'ok' : '');
             this.render();
             markDownloaded();
         }
 
         // ---------- 交互 ----------
         onWorkClick(work, isCircle) {
-            const prev = Naming.activeWork;
             Naming.setActiveWork(work);
-            // 换到另一个作品就丢掉角色选中（关掉会留下看不见的选中，容易误发）
-            if (prev && prev !== work && work !== UNCAT) Naming.clearCharacters();
+            // 换作品只切视图：角色选中保留，允许多个作品 + 各自角色同时在文件名里
             // 未分类是视图分组，不是真 tag：只切换角色列表
             if (work === UNCAT) {
                 this.render();
@@ -697,9 +709,38 @@
             if (chars) chars.scrollTo({ top: 0 });
         }
 
+        // 新标签：目前纯本地加入选择。注意后端 /api/naming 只收「pixivTag→母本已有规范名」的映射，
+        // 不接受凭空造白名单外的新 tag；将来若要让这里的输入能入库，需先扩展母本或新增接口。
+        commitAdd(cat, raw) {
+            const name = sanitizeSegment(raw);
+            this.cancelAdd(false);
+            if (name) {
+                Naming.add(cat, name);
+                this.setStatus('已在本分类加入：' + name + '（本地，未提交后端）', '');
+            }
+            this.render();
+        }
+
+        cancelAdd(doRender = true) {
+            this.addCat = null;
+            this.addDraft = '';
+            if (doRender) this.render();
+        }
+
         toolAction(tool, cat) {
-            if (tool === 'clear') {
+            if (tool === 'add') {
+                if (this.addCat === cat) {
+                    this.cancelAdd();
+                } else {
+                    this.cancelAdd(false);
+                    this.addCat = cat;
+                    this.render();
+                    const input = $('[data-role=add-input]', this.root);
+                    if (input) input.focus();
+                }
+            } else if (tool === 'clear') {
                 Naming.clearCat(cat);
+                this.cancelAdd(false);
                 this.check = null;
                 this.render();
             } else if (tool === 'scroll') {
@@ -728,6 +769,9 @@
                     Naming.clearAll();
                     this.check = null;
                     this.render();
+                    return;
+                case 'rematch':
+                    this.autoMatch();
                     return;
                 case 'settings': {
                     const box = $('[data-role=settings]', this.root);
@@ -972,12 +1016,38 @@
             return row;
         }
 
+        // 固定在标签最前端的新增入口：点 + 展开输入框，回车加入、Esc 收起
+        buildAddControl(cat) {
+            const box = el('span', 'pgw-add-box');
+            const plus = el('button', 'pgw-tool pgw-add-btn', '+');
+            plus.dataset.tool = 'add';
+            plus.dataset.cat = cat;
+            plus.title = '在「' + CAT_LABEL[cat] + '」增加一个标签（本地）';
+            plus.classList.toggle('on', this.addCat === cat);
+            box.appendChild(plus);
+            if (this.addCat === cat) {
+                const input = el('input', 'pgw-add-input');
+                input.type = 'text';
+                input.value = this.addDraft;
+                input.placeholder = '标签名，回车加入';
+                input.setAttribute('data-role', 'add-input');
+                input.addEventListener('input', () => { this.addDraft = input.value; });
+                input.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); this.commitAdd(cat, input.value); }
+                    else if (e.key === 'Escape') { e.preventDefault(); this.cancelAdd(); }
+                });
+                box.appendChild(input);
+            }
+            return box;
+        }
+
         fillChips(cat, content) {
             const master = Store.master;
             if (!master) {
                 content.appendChild(el('div', 'pgw-empty', '母本未加载：检查网关'));
                 return;
             }
+            content.appendChild(this.buildAddControl(cat));
             const options = ((master[cat] || {}).options) || {};
             let tags = Object.keys(options);
 
@@ -995,6 +1065,12 @@
                 }
             }
             if (this.search) tags = tags.filter(t => t.toLowerCase().includes(this.search));
+            // 本地新增（不在母本白名单、提交会被复核拒绝）的标签也显示成 chip，可点掉
+            Naming.order.forEach(x => {
+                if (x.cat === cat && !Object.prototype.hasOwnProperty.call(options, x.tag) && !tags.includes(x.tag)) {
+                    tags.push(x.tag);
+                }
+            });
             const seq = new Map(tags.map((t, i) => [t, i]));
             tags.sort((a, b) => (Store.countOf(cat, b) - Store.countOf(cat, a))
                 || (seq.get(a) - seq.get(b)));
@@ -1074,10 +1150,18 @@
             const label = el('div', 'pgw-label');
             label.appendChild(el('div', 'pgw-label-title', '预览'));
             const tools = el('div', 'pgw-tools');
-            const copy = el('button', 'pgw-tool pgw-tool-wide', '复制');
+            const copy = el('button', 'pgw-tool pgw-tool-label', '复制');
             copy.dataset.act = 'copy';
             copy.title = '复制文件名';
             tools.appendChild(copy);
+            const clearAll = el('button', 'pgw-tool pgw-tool-label', '全部清空');
+            clearAll.dataset.act = 'clear-all';
+            clearAll.title = '清空全部选中';
+            tools.appendChild(clearAll);
+            const rematch = el('button', 'pgw-tool pgw-tool-label', '重新匹配');
+            rematch.dataset.act = 'rematch';
+            rematch.title = '按当前作品标签重新匹配并选中';
+            tools.appendChild(rematch);
             label.appendChild(tools);
             row.appendChild(label);
 
@@ -1279,7 +1363,13 @@
     .pgw-tool:hover{background:rgba(74,158,255,.3)}
     .pgw-tool.on{background:rgba(230,170,50,.28);border-color:rgba(230,170,50,.65);color:#ffd48a}
     .pgw-tool-wide{width:40px;height:20px;border-radius:4px;font-size:10px}
+    .pgw-tool-label{width:48px;height:20px;border-radius:4px;font-size:10px;padding:0 1px;white-space:nowrap}
     .pgw-tool-text{font-size:10px;font-weight:600}
+    .pgw-add-box{display:inline-flex;align-items:center;gap:3px}
+    .pgw-add-btn{font-size:13px;line-height:1;padding:0}
+    .pgw-add-input{width:104px;height:23px;padding:0 5px;border-radius:4px;
+        border:1px solid rgba(74,158,255,.55);background:rgba(0,0,0,.3);color:#eee;font-size:11px;outline:none}
+    .pgw-add-input:focus{border-color:rgba(140,200,255,.9)}
     .pgw-content{flex:1;padding:5px;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;
         min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden}
     .pgw-chip,.pgw-tab{display:inline-flex;align-items:center;gap:4px;height:23px;padding:0 5px 0 7px;
@@ -1317,10 +1407,14 @@
     .pgw-drag-x:hover{color:#fff}
     .pgw-sep{color:#666}
     .pgw-actions{display:flex;gap:5px}
-    .pgw-actions button{flex:1;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);
-        color:#ddd;border-radius:5px;padding:5px 6px;cursor:pointer;font-size:12px}
+    .pgw-actions button,.pgw-action-slot{flex:1 1 0;min-width:0;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.16);color:#ddd;border-radius:5px;padding:5px 6px;
+        cursor:pointer;font-size:12px;white-space:nowrap}
     .pgw-actions button:hover{border-color:rgba(255,255,255,.32)}
-    .pgw-actions .pgw-primary{background:rgba(74,158,255,.28);border-color:rgba(74,158,255,.55);color:#e6f2ff}
+    .pgw-actions .pgw-primary{flex:2 1 0;background:rgba(74,158,255,.28);
+        border-color:rgba(74,158,255,.55);color:#e6f2ff}
+    .pgw-action-slot{border-style:dashed;opacity:.45;cursor:default}
+    .pgw-actions button[data-act=settings]{flex:1 1 0}
     .pgw-status{font-size:11px;color:#bbb;min-height:16px;padding:0 2px}
     .pgw-status.ok{color:#7ed37e}.pgw-status.bad{color:#ff8080}
     .pgw-err{color:#ff9a9a;font-size:11px}
