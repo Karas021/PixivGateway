@@ -1047,10 +1047,19 @@
                     });
                     API.save(patch);
                     this.syncSettings();
-                    Store.loadMaster(true).then(ok => {
-                        this.setDot(ok ? 'ok' : 'bad', ok ? '网关已连接' : Store.masterError);
+                    this.setDot('warn', '正在重新连接网关…');
+                    let done = false;
+                    const finish = (ok) => {
+                        if (done) return;
+                        done = true;
+                        this.setDot(ok ? 'ok' : 'bad',
+                            ok ? '网关已连接'
+                                : (Store.master ? '网关未连接（使用母本缓存）' : Store.masterError));
                         this.render();
-                    });
+                    };
+                    // 与启动同语义：确认才绿，失败/超时必红；GM 不回调时兜底落定。
+                    setTimeout(() => finish(false), 21500);
+                    Promise.resolve(Store.loadMaster(true)).then(finish, () => finish(false));
                     return;
                 }
                 case 'copy':
@@ -1703,22 +1712,28 @@
         // 防御：万一幂等标志被绕过，先清掉旧定时器再建，保证全局只有一个
         if (window.__pgwTicker) clearInterval(window.__pgwTicker);
         panel.mount();
-        // 先用内存/GM 缓存把面板画出来；后台再同步母本，后端没开也不阻塞渲染。
-        // loadMaster 在第一个 await 前已同步读完缓存，下面的状态灯立即就是准确的缓存状态。
+        // 缓存只用于把面板画出来，不代表网关在线。绿灯必须由确认的服务响应点亮：
+        // 一开始一律给「待连接」黄灯，确认可达转绿，失败/超时转红——这样关掉服务刷新，
+        // 即便 GM_xmlhttpRequest 在移动端既不 onerror 也不 ontimeout，兜底 timer 也会置红。
         const syncing = Store.loadMaster(true, STARTUP_MASTER_TIMEOUT);
         const hadMaster = !!Store.master;
-        panel.setDot(hadMaster ? 'ok' : 'bad',
-            hadMaster ? '使用母本缓存，正在同步' : '正在连接网关…');
+        panel.setDot('warn', hadMaster ? '使用母本缓存，正在验证网关…' : '正在连接网关…');
         panel.render();
 
-        syncing.then(ok => {
+        let settled = false;
+        const settle = (ok) => {
+            if (settled) return;
+            settled = true;
             panel.setDot(ok ? 'ok' : 'bad',
                 ok ? '网关已连接'
-                    : (Store.master ? '后端未连接，使用母本缓存' : (Store.masterError || '网关未连接')));
+                    : (Store.master ? '网关未连接（使用母本缓存）' : (Store.masterError || '网关未连接')));
             // 启动时连缓存都没有：之前没法自动匹配，等母本到了补一次
             if (!hadMaster && ok && panel.meta) panel.autoMatch();
             panel.render();
-        });
+        };
+        // 兜底：GM 回调不来时也要落定状态灯（比请求超时再多给一点余量）。
+        setTimeout(() => settle(false), STARTUP_MASTER_TIMEOUT + 1500);
+        Promise.resolve(syncing).then(settle, () => settle(false));
 
         const id = artworkId();
         if (id) panel.openArtwork(id);
@@ -1758,6 +1773,7 @@
     .pgw-title{font-weight:600;font-size:12px;color:#eee;white-space:nowrap}
     .pgw-dot{width:7px;height:7px;border-radius:50%;background:#777;flex:0 0 auto}
     .pgw-dot.ok{background:#4caf50}.pgw-dot.bad{background:#e05252}
+    .pgw-dot.warn{background:#e0a92e}
     .pgw-workid{color:#8ab4dc;font-size:11px}
     .pgw-sync{color:#8a8a8a;font-size:10px;white-space:nowrap;overflow:hidden;
         text-overflow:ellipsis;max-width:132px}

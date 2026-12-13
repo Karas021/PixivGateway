@@ -14,7 +14,7 @@
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
   点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
-  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线时先渲染。
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线先渲染、#offline-hang=1 看有缓存+GM 不回调时灯最终置红。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -85,6 +85,10 @@
   window.__gmStore = {};
   window.__pgwLastPayload = null;
   window.__pgwMasterTimeout = null;
+  // offline-hang：预置母本缓存，复现「有缓存 + 后端关 + GM 不回调」时灯不红的场景
+  if (location.hash.includes('offline-hang=1')) {
+    window.__gmStore.pgw_master = JSON.stringify({ at: Date.now() - 60000, data: MASTER, version: 'cached' });
+  }
   window.GM_addStyle = (css) => {
     const s = document.createElement('style');
     s.textContent = css;
@@ -121,6 +125,10 @@
       window.__pgwMasterTimeout = opt.timeout;
       if (location.hash.includes('offline=1')) {
         setTimeout(() => opt.ontimeout && opt.ontimeout(), 600);
+        return;
+      }
+      if (location.hash.includes('offline-hang=1')) {
+        // 模拟移动端 GM：连接失败但既不 onload 也不 onerror/ontimeout（回调永远不来）。
         return;
       }
       const ver = 'test' + Object.keys(MASTER.works.options).length;
@@ -185,8 +193,21 @@
       document.title += ' LATE=' + document.querySelector('[data-role=dot]').title;
     }, 900);
   }
+  if (location.hash.includes('offline-hang=1')) {
+    setTimeout(() => {
+      const dot = document.querySelector('[data-role=dot]');
+      const body = document.querySelector('.pgw-body');
+      document.title = 'HANG_EARLY dot=' + dot.className + ' title=' + dot.title
+        + ' body=' + getComputedStyle(body).display;
+    }, 150);
+    // 兜底 timer = STARTUP_MASTER_TIMEOUT(3000) + 1500 = 4500ms，留余量到 4800ms
+    setTimeout(() => {
+      const dot = document.querySelector('[data-role=dot]');
+      document.title += ' HANG_LATE dot=' + dot.className + ' title=' + dot.title;
+    }, 4800);
+  }
   setTimeout(() => {
-    if (location.hash.includes('offline=1')) return;
+    if (location.hash.includes('offline=1') || location.hash.includes('offline-hang=1')) return;
     if (unlocked) document.querySelector('.pgw-tool[data-tool=lock]').click();
     if (location.hash.includes('clear=1')) document.querySelector('[data-act=clear-all]').click();
     const runDrag = (cb) => {
