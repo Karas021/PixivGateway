@@ -14,7 +14,7 @@
 | aria2 参数、RPC | `gateway/aria2.py` |
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
-| 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
+| 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
 | 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态，结果写进 title） |
 
@@ -87,6 +87,9 @@
     中间左对齐横向滚动文件名 + 右对齐「发送」，右侧纯时间戳（无「最新同步于:」）+ 展开按钮；
     展开态仍用 `.pgw-head-full`。面板拖动/边框伸缩目前只绑 `mousedown/mousemove/mouseup`，手机 Edge
     的触摸不会触发，且没设 `touch-action`；这是触摸端拖不动的根因，尚未实现修复。
+21. **启动同步不阻塞**：`bootstrap()` 先读 GM 缓存并 `render()`，再后台 `loadMaster(true, 3000)`；写操作
+    （新增/改名/删除 tag、保存设置）仍用默认 20s 超时。后端离线时不要在 `openArtwork()` 里覆盖状态灯，
+    由启动/保存流程维护「正在同步 / 使用母本缓存 / 网关未连接」。无缓存时母本到达后补一次 `autoMatch()`。
 
 ## 提交纪律
 

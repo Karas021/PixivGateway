@@ -14,7 +14,7 @@
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
   点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
-  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态。
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线时先渲染。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -84,6 +84,7 @@
 
   window.__gmStore = {};
   window.__pgwLastPayload = null;
+  window.__pgwMasterTimeout = null;
   window.GM_addStyle = (css) => {
     const s = document.createElement('style');
     s.textContent = css;
@@ -117,6 +118,11 @@
       return reply(200, { ok: true, op, category: cat, tag, newTag: p.newTag || null, count });
     }
     if (opt.url.includes('/api/master')) {
+      window.__pgwMasterTimeout = opt.timeout;
+      if (location.hash.includes('offline=1')) {
+        setTimeout(() => opt.ontimeout && opt.ontimeout(), 600);
+        return;
+      }
       const ver = 'test' + Object.keys(MASTER.works.options).length;
       const inm = (opt.headers && (opt.headers['If-None-Match'] || opt.headers['if-none-match'])) || '';
       if (inm && inm.replace(/^"|"$/g, '') === ver) return reply(304, null);
@@ -166,7 +172,21 @@
   // 用于截图不同状态：panel.html#work=BangDream 会在面板就绪后点击该作品
   const wantWork = (location.hash.match(/work=([^&]+)/) || [])[1];
   const unlocked = location.hash.includes('lock=0');
+  if (location.hash.includes('offline=1')) {
+    setTimeout(() => {
+      const body = document.querySelector('.pgw-body');
+      const rows = document.querySelector('[data-role=rows]');
+      const dot = document.querySelector('[data-role=dot]');
+      document.title = 'OFFLINE_EARLY body=' + getComputedStyle(body).display
+        + ' rows=' + rows.children.length + ' timeout=' + window.__pgwMasterTimeout
+        + ' dot=' + dot.className + ' title=' + dot.title;
+    }, 150);
+    setTimeout(() => {
+      document.title += ' LATE=' + document.querySelector('[data-role=dot]').title;
+    }, 900);
+  }
   setTimeout(() => {
+    if (location.hash.includes('offline=1')) return;
     if (unlocked) document.querySelector('.pgw-tool[data-tool=lock]').click();
     if (location.hash.includes('clear=1')) document.querySelector('[data-act=clear-all]').click();
     const runDrag = (cb) => {

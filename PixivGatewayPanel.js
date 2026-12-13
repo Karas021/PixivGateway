@@ -55,6 +55,7 @@
     const LABEL_MIN = { other: 52, works: 102, characters: 77, preview: 56 };
     const CHIP_MIN = { other: 60, works: 87, characters: 87, preview: 105 };
     const STORAGE_TTL = 10 * 60 * 1000;
+    const STARTUP_MASTER_TIMEOUT = 3000;  // 启动时后台同步用短超时，不阻塞面板渲染
     const CHIP_LIMIT = 400;
 
     const SEP = ',';
@@ -126,7 +127,7 @@
             saveJson('pgw_api', this.cfg);
         },
 
-        request(method, path, body, extraHeaders) {
+        request(method, path, body, extraHeaders, timeout) {
             const url = this.cfg.base.replace(/\/+$/, '') + path;
             return new Promise((resolve) => {
                 GM_xmlhttpRequest({
@@ -138,7 +139,7 @@
                         this.cfg.token ? { 'X-Token': this.cfg.token } : {}
                     ),
                     data: body === undefined ? undefined : JSON.stringify(body),
-                    timeout: 20000,
+                    timeout: timeout || 20000,
                     onload: (r) => {
                         let data = null;
                         try { data = JSON.parse(r.responseText || 'null'); } catch (e) { data = null; }
@@ -156,7 +157,7 @@
             });
         },
 
-        get(path, headers) { return this.request('GET', path, undefined, headers); },
+        get(path, headers, timeout) { return this.request('GET', path, undefined, headers, timeout); },
         post(path, body) { return this.request('POST', path, body); },
     };
 
@@ -170,7 +171,7 @@
         storage: null,
         storageAt: 0,
 
-        async loadMaster(force) {
+        async loadMaster(force, timeout) {
             if (!this.master) {
                 const cached = loadJson('pgw_master', null);
                 if (cached && cached.data) {
@@ -182,7 +183,7 @@
             // 换页等非强制路径只用内存/GM 缓存，不再每次拉母本
             if (!force) return !!this.master;
             const headers = this.masterVersion ? { 'If-None-Match': '"' + this.masterVersion + '"' } : {};
-            const res = await API.get('/api/master', headers);
+            const res = await API.get('/api/master', headers, timeout);
             if (res.status === 304) {
                 this.masterSyncedAt = Date.now();
                 this.masterError = '';
@@ -894,9 +895,8 @@
             Naming.setActiveWork(UNCAT);
             this.render();
 
-            // 母本只在启动 / 保存设置时拉取（带 ETag），换页直接用缓存
-            this.setDot(Store.master ? 'ok' : 'bad',
-                Store.master ? '网关已连接' : (Store.masterError || '网关未连接'));
+            // 母本只在启动 / 保存设置时拉取（带 ETag），换页直接用缓存；
+            // 状态灯由启动/保存流程维护，换页不要覆盖「正在同步 / 离线缓存」提示。
 
             try {
                 this.meta = await fetchMeta(workId);
@@ -1703,10 +1703,22 @@
         // 防御：万一幂等标志被绕过，先清掉旧定时器再建，保证全局只有一个
         if (window.__pgwTicker) clearInterval(window.__pgwTicker);
         panel.mount();
-        await Store.loadMaster(true);
-        panel.setDot(Store.master ? 'ok' : 'bad',
-            Store.master ? '网关已连接' : (Store.masterError || '网关未连接'));
+        // 先用内存/GM 缓存把面板画出来；后台再同步母本，后端没开也不阻塞渲染。
+        // loadMaster 在第一个 await 前已同步读完缓存，下面的状态灯立即就是准确的缓存状态。
+        const syncing = Store.loadMaster(true, STARTUP_MASTER_TIMEOUT);
+        const hadMaster = !!Store.master;
+        panel.setDot(hadMaster ? 'ok' : 'bad',
+            hadMaster ? '使用母本缓存，正在同步' : '正在连接网关…');
         panel.render();
+
+        syncing.then(ok => {
+            panel.setDot(ok ? 'ok' : 'bad',
+                ok ? '网关已连接'
+                    : (Store.master ? '后端未连接，使用母本缓存' : (Store.masterError || '网关未连接')));
+            // 启动时连缓存都没有：之前没法自动匹配，等母本到了补一次
+            if (!hadMaster && ok && panel.meta) panel.autoMatch();
+            panel.render();
+        });
 
         const id = artworkId();
         if (id) panel.openArtwork(id);
