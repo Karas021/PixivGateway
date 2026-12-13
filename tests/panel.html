@@ -14,7 +14,7 @@
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
   点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
-  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线先渲染、#offline-hang=1 看有缓存+GM 不回调时灯最终置红、#cached=1/#cached-old=1 看新鲜/过期库存角标、#qoffline=1 看离线入队→重连冲刷。
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线先渲染、#offline-hang=1 看有缓存+GM 不回调时灯最终置红、#cached=1/#cached-old=1 看新鲜/过期库存角标、#badgerefresh=1 看过期角标拉新快照后褪回绿、#qoffline=1 看离线 job 入队→重连冲刷、#mqoffline=1 看离线 master 编辑入队→重连补写。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -87,20 +87,21 @@
   window.__pgwMasterTimeout = null;
   // #offline=1 与 #qoffline=1 都含 "offline=1" 子串，用精确标志区分
   window.__pgwOfflineMode = /(^|&)offline=1( |&|$)/.test(location.hash.slice(1));
-  // #qoffline=1 起始离线，调试脚本稍后切回在线验证队列冲刷
-  if (location.hash.includes('qoffline=1')) window.__pgwOnline = false;
+  // #qoffline=1 / #mqoffline=1 起始离线，调试脚本稍后切回在线验证队列冲刷
+  if (location.hash.includes('qoffline=1') || location.hash.includes('mqoffline=1')) window.__pgwOnline = false;
   // offline-hang：预置母本缓存，复现「有缓存 + 后端关 + GM 不回调」时灯不红的场景
   if (location.hash.includes('offline-hang=1')) {
     window.__gmStore.pgw_master = JSON.stringify({ at: Date.now() - 60000, data: MASTER, version: 'cached' });
   }
-  // storage 缓存：#cached=1 新鲜、#cached-old=1 过期（asOf 超过 24h）
-  if (location.hash.includes('cached=1') || location.hash.includes('cached-old=1')) {
-    const asOf = location.hash.includes('cached-old=1')
-      ? '2026-01-01T00:00:00+08:00' : new Date().toISOString();
+  // storage 缓存：#cached=1 新鲜、#cached-old=1 过期（缓存保存超过 24h）、
+  // #badgerefresh=1 起始过期但随后在线拉到新快照，验证黄底能褪回绿
+  if (location.hash.includes('cached=1') || location.hash.includes('cached-old=1')
+      || location.hash.includes('badgerefresh=1')) {
+    const older = location.hash.includes('cached-old=1') || location.hash.includes('badgerefresh=1');
+    const asOf = older ? '2026-01-01T00:00:00+08:00' : new Date().toISOString();
+    const at = older ? Date.now() - 25 * 60 * 60 * 1000 : Date.now() - 1000;
     window.__gmStore['pgw_storage:http://127.0.0.1:8644|'] =
-      JSON.stringify({ at: Date.now() - 1000, snapshot: {
-        asOf, works: { '130751927': [0] },
-      } });
+      JSON.stringify({ at, snapshot: { asOf, works: { '130751927': [0] } } });
   }
   window.GM_addStyle = (css) => {
     const s = document.createElement('style');
@@ -116,7 +117,16 @@
 
     if (opt.url.includes('/api/master-tag')) {
       const p = JSON.parse(opt.data || '{}');
+      window.__pgwMasterPosts = window.__pgwMasterPosts || [];
+      window.__pgwMasterPosts.push(p);
+      // 离线：master 编辑也要能入队（onerror → status 0）
+      if (window.__pgwOnline === false) {
+        setTimeout(() => opt.onerror && opt.onerror(), 30);
+        return;
+      }
       const cat = p.category, tag = p.tag, op = p.op || 'add';
+      window.__pgwMasterApplied = window.__pgwMasterApplied || [];
+      window.__pgwMasterApplied.push(p);
       const opts = ((MASTER[cat] || {}).options || {});
       let count = 1;
       if (op === 'add') {
@@ -155,7 +165,9 @@
         setTimeout(() => opt.onerror && opt.onerror(), 30);
         return;
       }
-      return reply(200, { asOf: '2026-12-10T16:00:00+08:00', works: { '125068140': [0] } });
+      const works = { '125068140': [0] };
+      if (location.hash.includes('badgerefresh=1')) works['130751927'] = [0];
+      return reply(200, { asOf: '2026-12-10T16:00:00+08:00', works });
     }
     if (opt.url.includes('/api/jobs/')) {
       let job = { state: 'running', plan: [ { page: 0, state: 'downloading', name: 'x' } ] };
@@ -493,6 +505,53 @@
           + ' title=' + (b ? (b.title || '') : '-')
           + ' dot=' + document.querySelector('[data-role=dot]').className;
       }, 900);
+      return;
+    }
+    if (location.hash.includes('badgerefresh=1')) {
+      // 起始黄底（缓存保存超 24h），确认网关可达拉到新快照后应褪回绿底
+      const snap = () => {
+        const b = document.querySelector('a[href*="130751927"] .pgw-badge');
+        return b ? b.className : 'none';
+      };
+      setTimeout(() => {
+        const early = snap();
+        setTimeout(() => {
+          const b = document.querySelector('a[href*="130751927"] .pgw-badge');
+          document.title = 'BADGEREFRESH early=' + early + ' final=' + snap()
+            + ' title=' + (b ? (b.title || '') : '-');
+        }, 1500);
+      }, 500);
+      return;
+    }
+    if (location.hash.includes('mqoffline=1')) {
+      // 离线新增 tag：本地先出 chip 并入队，重连后补写母本并清空队列
+      setTimeout(() => {
+        const plus = document.querySelector('.pgw-tool[data-tool=add][data-cat=characters]');
+        if (plus) plus.click();
+        const input = document.querySelector('[data-role=add-input]');
+        if (input) {
+          input.value = '离线新角色';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        setTimeout(() => {
+          const q1 = JSON.parse(window.__gmStore.pgw_queue || '[]');
+          const chips = [...document.querySelectorAll('.pgw-chip[data-cat=characters] .pgw-chip-name')]
+            .map(n => n.textContent);
+          const first = 'MQOFFLINE status=' + document.querySelector('[data-role=status]').textContent
+            + ' queue=' + q1.length + ' kind=' + (q1[0] && q1[0].kind)
+            + ' local=' + chips.includes('离线新角色');
+          window.__pgwOnline = true;
+          document.querySelector('[data-act=settings]').click();
+          document.querySelector('[data-act=save]').click();
+          setTimeout(() => {
+            const q2 = JSON.parse(window.__gmStore.pgw_queue || '[]');
+            const applied = window.__pgwMasterApplied || [];
+            document.title = first + ' -> ONLINE queue=' + q2.length
+              + ' applied=' + applied.length + ' op=' + (applied[0] && applied[0].op);
+          }, 1000);
+        }, 500);
+      }, 300);
       return;
     }
     if (location.hash.includes('qoffline=1')) {

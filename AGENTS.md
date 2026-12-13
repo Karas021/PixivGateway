@@ -97,11 +97,19 @@
     （启动 = 3000+1500ms，保存 = 21500ms）。失败灯 title 有缓存时写「网关未连接（使用母本缓存）」。
 23. **库存快照持久化 + 离线队列**：`/api/storage` 成功快照写 GM storage，键 `pgw_storage:<base>|<library>`；
     启动先 `restoreStorage()` + `scanBadges()` 画缓存角标（不请求），确认网关可达后才 `markDownloaded(true)` 拉新。
-    `asOf` 超 `STORAGE_STALE_MS`(24h) 角标加 `.stale` 黄底（**不写 title**，用户明确不要）。缓存只喂角标，
-    不参与是否跳过下载判定（真源仍是服务端 ledger ∪ index）。`send()` 在 `status===0`（onerror/ontimeout）
-    时把 payload 入 `pgw_queue` 持久化队列，重连（启动/保存设置确认可达）后 `Queue.flush()` 按序冲刷；
-    202/422 出队、网络失败留队。每任务带 `clientId`，服务端 `JobStore.submit` 按它幂等去重（在文件名复核
-    之前，重发不因改名被拒），返回 `dupe` 标志。第一版只队列化用已有缓存 tag 组好的 job，master 编辑不排队。
+    缓存保存时间超 `STORAGE_STALE_MS`(24h) 才给角标加 `.stale` 黄底（**不写 title**，用户明确不要）——
+    判据是本地缓存的 `at`，**不是快照的 `asOf`**（那是索引 mtime，本来就可能很旧，按它判会让在线拉到的
+    新快照也一直黄）。`markLink()` 对已有角标要 toggle `.stale`，`scanBadges()` 对新快照里已无页的作品
+    要撤掉旧角标，否则黄底褪不掉、残留角标也清不掉。缓存只喂角标，不参与是否跳过下载判定
+    （真源仍是服务端 ledger ∪ index）。`send()` 在 `status===0`（onerror/ontimeout）时把 payload 入
+    `pgw_queue` 持久化队列，重连（启动/保存设置确认可达）后 `Queue.flush()` 按序冲刷；202/422 出队、
+    网络失败留队。每任务带 `clientId`，服务端 `JobStore.submit` 按它幂等去重（在文件名复核之前，
+    重发不因改名被拒），返回 `dupe` 标志。
+24. **master 编辑也排队**：`commitAdd`/`commitTagRename`/`commitTagRemove` 遇 `status===0` 时本地先乐观更新
+    （`Naming.add/rename/remove`），再把 `{op,category,tag,newTag}` 以 `kind:'master'` 入同一 `pgw_queue`。
+    `Queue.flush()` **先冲 master 再冲 job**：离线新增的 tag 若还不在服务端母本，job 会被 UNKNOWN_TAG 拒。
+    master 成功(200)/确定性拒绝(400/422)都出队（重复删除类错误不该卡死队列），网络失败留队且本轮不再发 job；
+    有成功则用短超时 `loadMaster(true, 3000)` 刷新母本，重绘由调用方在 flush 的 `.then` 里做。
 
 ## 提交纪律
 

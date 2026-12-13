@@ -173,6 +173,7 @@
         storage: null,
         storageAt: 0,
         storageStale: false,
+        usingCache: false,   // 当前角标是否来自 GM 缓存；只有缓存快照才判过期
 
         // 快照按网关地址 + 图库分键，换网关/换图库不串数据
         storageCacheKey() {
@@ -217,16 +218,18 @@
             if (cached && cached.snapshot && cached.snapshot.works) {
                 this.storage = cached.snapshot;
                 this.storageAt = cached.at || 0;
+                this.usingCache = true;
             }
             this.refreshStale();
             return this.storage;
         },
 
         refreshStale() {
-            const asOf = Date.parse(this.storage && this.storage.asOf);
-            // 无 asOf 或未来时间按新鲜处理；超阈值标旧
-            this.storageStale = !!this.storage && Number.isFinite(asOf)
-                && (Date.now() - asOf > STORAGE_STALE_MS);
+            // 只有本地缓存快照才可能「过期」：在线刚拉到的快照是服务端当前数据，
+            // 即使 asOf（索引 mtime）很旧也不该标黄，否则角标会一直黄。
+            // 判据用缓存写入时间 storageAt，不用 snapshot.asOf。
+            this.storageStale = this.usingCache && Number.isFinite(this.storageAt)
+                && (Date.now() - this.storageAt > STORAGE_STALE_MS);
         },
 
         async loadStorage(force) {
@@ -236,6 +239,7 @@
             if (res.ok && res.data) {
                 this.storage = res.data;
                 this.storageAt = Date.now();
+                this.usingCache = false;
                 this.refreshStale();
                 // 只存成功拉到的完整快照；失败保留旧缓存，不清空
                 saveJson(this.storageCacheKey(), { at: this.storageAt, snapshot: res.data });
@@ -255,9 +259,8 @@
     };
 
     // ===================== 离线任务队列 =====================
-    // 网关不可达时把组好的 job 存入 GM，重连（启动/保存设置成功）后按序冲刷。
-    // clientId 由本端生成，服务端按它去重，避免重发产生重复下载。
-    // 第一版只队列化「用已有缓存 tag 组好的 job」；master 编辑仍走原有本地提示。
+    // 网关不可达时把组好的 job / master 编辑存入 GM，重连（启动/保存设置成功）后按序冲刷。
+    // clientId 由本端生成，服务端按它去重 job，避免重发产生重复下载。
     const Queue = {
         items: null,
 
@@ -278,19 +281,47 @@
             return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         },
 
-        enqueue(payload) {
+        enqueue(payload, kind) {
             const item = Object.assign({}, payload);
             if (!item.clientId) item.clientId = this.newClientId();
+            item.kind = kind || 'job';
             this.all().push(item);
             this.save();
             return item;
         },
 
-        // 逐条提交：成功(202)或确定性拒绝(422 复核不通过)都出队；网络失败留队等下次。
+        // master 编辑先于 job 冲刷：离线新增的 tag 若还没写进服务端母本，
+        // 排队的 job 会被 naming 复核以 UNKNOWN_TAG 拒掉。
+        // 成功(200/202)或确定性拒绝(400/422)都出队；网络失败(0)留队等下次。
         async flush() {
             const list = this.all();
             if (!list.length) return 0;
             let sent = 0;
+            let masterChanged = false;
+            let masterFail = false;
+
+            for (const item of list.filter(x => x.kind === 'master')) {
+                const res = await API.post('/api/master-tag', {
+                    op: item.op, category: item.category, tag: item.tag, newTag: item.newTag,
+                });
+                if ((res.ok && res.data && res.data.ok) || res.status === 400 || res.status === 422) {
+                    list.splice(list.indexOf(item), 1);
+                    sent++;
+                    if (res.ok && res.data && res.data.ok) masterChanged = true;
+                } else {
+                    masterFail = true;
+                    break;
+                }
+            }
+            if (masterFail) {
+                // master 没写进去就别发 job，否则会用旧母本复核而失败
+                this.save();
+                return sent;
+            }
+            if (masterChanged) {
+                // 服务端母本已变：刷新缓存（短超时），重绘交给调用方，避免此处提前引用 panel
+                try { await Store.loadMaster(true, STARTUP_MASTER_TIMEOUT); } catch (e) { /* 不影响冲刷 */ }
+            }
             for (let i = 0; i < list.length; i++) {
                 const item = list[i];
                 const res = await API.post('/api/jobs', item);
@@ -870,15 +901,21 @@
             const name = sanitizeSegment(raw);
             this.closeTagMenu();
             if (!name || name === oldTag) { this.render(); return; }
-            const res = await API.post('/api/master-tag', {
-                op: 'rename', category: cat, tag: oldTag, newTag: name,
-            });
+            const payload = { op: 'rename', category: cat, tag: oldTag, newTag: name };
+            const res = await API.post('/api/master-tag', payload);
             if (res.ok && res.data && res.data.ok) {
                 Naming.rename(cat, oldTag, name);
                 this.check = null;
                 await Store.loadMaster(true);
                 this.setStatus('已改名：' + oldTag + ' → ' + name
                     + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else if (res.status === 0) {
+                // 网关不可达：本地先改，重连后补写母本
+                Naming.rename(cat, oldTag, name);
+                this.check = null;
+                Queue.enqueue(payload, 'master');
+                this.setStatus('已本地改名，待发送（' + Queue.count() + ' 条）：'
+                    + oldTag + ' → ' + name, 'warn');
             } else {
                 this.setStatus('改名失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
             }
@@ -887,13 +924,19 @@
 
         async commitTagRemove(cat, tag) {
             this.closeTagMenu();
-            const res = await API.post('/api/master-tag', { op: 'remove', category: cat, tag });
+            const payload = { op: 'remove', category: cat, tag };
+            const res = await API.post('/api/master-tag', payload);
             if (res.ok && res.data && res.data.ok) {
                 Naming.remove(cat, tag);
                 this.check = null;
                 await Store.loadMaster(true);
                 this.setStatus('已从母本删除：' + tag
                     + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else if (res.status === 0) {
+                Naming.remove(cat, tag);
+                this.check = null;
+                Queue.enqueue(payload, 'master');
+                this.setStatus('已本地删除，待发送（' + Queue.count() + ' 条）：' + tag, 'warn');
             } else {
                 this.setStatus('删除失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
             }
@@ -1030,17 +1073,22 @@
         }
 
         // 新标签：写母本（/api/master-tag），删改的旧标签由后端记入丢弃 JSON。
-        // 网关不支持时退回纯本地加入，并明确提示——本地 tag 提交会被 UNKNOWN_TAG 拒绝。
+        // 网关不可达时本地先加入并排队，重连后补写母本；其他错误仍提示会被复核拒绝。
         async commitAdd(cat, raw) {
             const name = sanitizeSegment(raw);
             this.cancelAdd(false);
             if (!name) { this.render(); return; }
-            const res = await API.post('/api/master-tag', { op: 'add', category: cat, tag: name });
+            const payload = { op: 'add', category: cat, tag: name };
+            const res = await API.post('/api/master-tag', payload);
             if (res.ok && res.data && res.data.ok) {
                 await Store.loadMaster(true);
                 Naming.add(cat, name);
                 this.setStatus('已写入母本：' + name
                     + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
+            } else if (res.status === 0) {
+                Naming.add(cat, name);
+                Queue.enqueue(payload, 'master');
+                this.setStatus('已本地加入，待发送（' + Queue.count() + ' 条）：' + name, 'warn');
             } else {
                 Naming.add(cat, name);
                 this.setStatus('网关未接受，已本地加入：' + name + '（提交会被复核拒绝）', 'bad');
@@ -1144,7 +1192,10 @@
                         if (ok) {
                             markDownloaded(true);
                             Queue.flush().then(n => {
-                                if (n) this.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+                                if (n) {
+                                    this.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+                                    this.render();
+                                }
                             });
                         }
                         this.render();
@@ -1757,7 +1808,16 @@
     let badgeHost = null;
 
     function scanBadges() {
-        document.querySelectorAll('a[href*="/artworks/"]').forEach(markLink);
+        document.querySelectorAll('a[href*="/artworks/"]').forEach(a => {
+            const id = (a.getAttribute('href') || '').match(/\/artworks\/(\d+)/);
+            if (id && !Store.pagesOf(id[1]).length) {
+                // 新快照里已无该作品的已下页：撤掉旧快照画的角标，避免留下错误提示
+                const old = a.querySelector('.pgw-badge');
+                if (old) old.remove();
+                return;
+            }
+            markLink(a);
+        });
     }
 
     function markLink(a) {
@@ -1765,7 +1825,12 @@
         if (!id) return;
         const pages = Store.pagesOf(id[1]);
         if (!pages.length) return;
-        if (a.querySelector('.pgw-badge')) return;
+        const old = a.querySelector('.pgw-badge');
+        if (old) {
+            // 快照刷新后同步过期样式：原来只在创建时写 stale，缓存先画黄、在线拉到新快照后永不褪色
+            old.classList.toggle('stale', Store.storageStale);
+            return;
+        }
         // 自己写入角标也是一次 childList mutation。先摘观察器再写，写完恢复，
         // 否则观察器会把自己的写入当成页面变化，400ms 后再触发一轮全文档扫描（自激）。
         if (badgeObserver) badgeObserver.disconnect();
@@ -1832,9 +1897,12 @@
             if (!hadMaster && ok && panel.meta) panel.autoMatch();
             // 只在确认网关可达后才拉新库存快照；离线时保留缓存角标，不空请求
             if (ok) markDownloaded(true);
-            // 重连成功后冲刷离线队列
+            // 重连成功后冲刷离线队列（master 编辑先于 job）
             if (ok) Queue.flush().then(n => {
-                if (n) panel.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+                if (n) {
+                    panel.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+                    panel.render();
+                }
             });
             panel.render();
         };
