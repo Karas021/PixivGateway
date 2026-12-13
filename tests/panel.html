@@ -14,7 +14,7 @@
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
   点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
-  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间。
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -280,6 +280,42 @@
         setTimeout(step, 120);
       };
       step();
+      return;
+    }
+    if (location.hash.includes('mutual=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=settings]').click();
+        setTimeout(() => {
+          const afterSettings = 'SETTINGS=' + !document.querySelector('[data-role=settings]').hidden
+            + ' PAGES=' + !document.querySelector('[data-role=pages]').hidden
+            + ' BTN=' + document.querySelector('[data-act=pages]').textContent;
+          document.querySelector('[data-act=pages]').click();
+          setTimeout(() => {
+            document.title = afterSettings + ' -> SETTINGS=' + !document.querySelector('[data-role=settings]').hidden
+              + ' PAGES=' + !document.querySelector('[data-role=pages]').hidden
+              + ' BTN=' + document.querySelector('[data-act=pages]').textContent;
+          }, 120);
+        }, 120);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('foldui=1')) {
+      setTimeout(() => {
+        document.querySelector('[data-act=collapse]').click();
+        setTimeout(() => {
+          const full = document.querySelector('[data-role=head-full]');
+          const min = document.querySelector('[data-role=head-min]');
+          const name = document.querySelector('[data-role=min-name]');
+          const sync = document.querySelector('[data-role=min-sync]');
+          const send = min.querySelector('[data-act=send]');
+          document.title = 'FULL=' + getComputedStyle(full).display
+            + ' MIN=' + getComputedStyle(min).display
+            + ' NAME=' + name.textContent
+            + ' SYNC=' + sync.textContent
+            + ' SEND=' + (send ? send.textContent : 'none')
+            + ' CLOSE=' + document.querySelectorAll('[data-act=close]').length;
+        }, 150);
+      }, 300);
       return;
     }
     if (location.hash.includes('fullpages=1')) {

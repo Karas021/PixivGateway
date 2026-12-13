@@ -5,6 +5,7 @@
 // @description  合并旧的两个脚本：面板里选规范 tag 生成文件名，下载交给本机 PixivGateway（aria2 + ffmpeg），脚本自己不再下载
 // @author       Karas
 // @match        https://www.pixiv.net/*
+// @icon         https://www.pixiv.net/favicon20250122.ico
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -425,13 +426,21 @@
             this.root.id = 'pgw-panel';
             this.root.innerHTML = `
                 <div class="pgw-head">
-                    <span class="pgw-title">自定义选择面板</span>
-                    <span class="pgw-dot" data-role="dot" title="网关状态"></span>
-                    <span class="pgw-workid" data-role="workid"></span>
-                    <span class="pgw-sync" data-role="sync" title="母本最近一次同步时间"></span>
-                    <span class="pgw-spacer"></span>
-                    <button class="pgw-hbtn pgw-fold" data-act="collapse" title="折叠 / 展开面板">折叠</button>
-                    <button class="pgw-hbtn" data-act="close" title="关闭">×</button>
+                    <div class="pgw-head-full" data-role="head-full">
+                        <span class="pgw-title">自定义选择面板</span>
+                        <span class="pgw-dot" data-role="dot" title="网关状态"></span>
+                        <span class="pgw-workid" data-role="workid"></span>
+                        <span class="pgw-sync" data-role="sync" title="母本最近一次同步时间"></span>
+                        <span class="pgw-spacer"></span>
+                        <button class="pgw-hbtn pgw-fold" data-act="collapse" title="折叠 / 展开面板">折叠</button>
+                    </div>
+                    <div class="pgw-head-min" data-role="head-min">
+                        <span class="pgw-dot" data-role="dot-min" title="网关状态"></span>
+                        <div class="pgw-min-name" data-role="min-name" title="当前合成的文件名"></div>
+                        <button class="pgw-hbtn pgw-min-send" data-act="send" title="发送当前文件名">发送</button>
+                        <span class="pgw-min-sync" data-role="min-sync" title="母本最近一次同步时间"></span>
+                        <button class="pgw-hbtn pgw-fold" data-act="collapse" title="展开面板">展开</button>
+                    </div>
                 </div>
                 <div class="pgw-body">
                     <div class="pgw-meta" data-role="meta">等待作品信息…</div>
@@ -516,8 +525,9 @@
             this.root.style.top = ui.top + 'px';
             this.root.style.width = clamp(ui.width, 360, 720) + 'px';
             this.root.classList.toggle('collapsed', !!ui.collapsed);
-            const fold = $('[data-act=collapse]', this.root);
-            if (fold) fold.textContent = ui.collapsed ? '展开' : '折叠';
+            this.root.querySelectorAll('[data-act=collapse]').forEach(fold => {
+                fold.textContent = ui.collapsed ? '展开' : '折叠';
+            });
             this.applyRowHeights();
         }
 
@@ -986,11 +996,28 @@
             }
         }
 
+        // 设置与页码区互斥：谁打开就把另一个收起（页码按钮同步回「页码 ▾」）
+        setPagesOpen(open) {
+            this.pageOpen = !!open;
+            if (this.pageOpen) {
+                const settings = $('[data-role=settings]', this.root);
+                if (settings) settings.hidden = true;
+            }
+            this.renderPages();
+        }
+
+        setSettingsOpen(open) {
+            const box = $('[data-role=settings]', this.root);
+            if (!box) return;
+            box.hidden = !open;
+            if (open && this.pageOpen) {
+                this.pageOpen = false;
+                this.renderPages();
+            }
+        }
+
         action(act, node) {
             switch (act) {
-                case 'close':
-                    this.root.style.display = 'none';
-                    return;
                 case 'collapse':
                     this.ui.collapsed = !this.ui.collapsed;
                     saveJson('pgw_ui', this.ui);
@@ -1006,7 +1033,8 @@
                     return;
                 case 'settings': {
                     const box = $('[data-role=settings]', this.root);
-                    box.hidden = !box.hidden;
+                    if (!box) return;
+                    this.setSettingsOpen(box.hidden);
                     return;
                 }
                 case 'save': {
@@ -1029,8 +1057,7 @@
                     this.copyName();
                     return;
                 case 'pages':
-                    this.pageOpen = !this.pageOpen;
-                    this.renderPages();
+                    this.setPagesOpen(!this.pageOpen);
                     return;
                 case 'page-all': {
                     const n = this.pageCount();
@@ -1195,17 +1222,29 @@
         renderHead() {
             const workid = $('[data-role=workid]', this.root);
             if (workid) workid.textContent = this.meta ? '#' + this.meta.workId : '';
-            const sync = $('[data-role=sync]', this.root);
-            if (!sync) return;
+
             const at = Store.masterSyncedAt;
-            if (!at) {
-                sync.textContent = '';
-                sync.title = '尚未同步母本';
-                return;
+            const d = at ? new Date(at) : null;
+            const hms = d ? d.toLocaleTimeString('zh-CN', { hour12: false }) : '';
+            const title = d ? '母本最近一次同步：' + d.toLocaleString('zh-CN', { hour12: false })
+                : '尚未同步母本';
+            const sync = $('[data-role=sync]', this.root);
+            if (sync) {
+                sync.textContent = d ? '最新同步于:' + hms : '';
+                sync.title = title;
             }
-            const d = new Date(at);
-            sync.textContent = '最新同步于:' + d.toLocaleTimeString('zh-CN', { hour12: false });
-            sync.title = '母本最近一次同步：' + d.toLocaleString('zh-CN', { hour12: false });
+            // 折叠态：右侧只要时间戳，不要「最新同步于:」前缀
+            const minSync = $('[data-role=min-sync]', this.root);
+            if (minSync) {
+                minSync.textContent = hms;
+                minSync.title = title;
+            }
+            const minName = $('[data-role=min-name]', this.root);
+            if (minName) {
+                const name = Naming.filename(this.meta) || '';
+                minName.textContent = name;
+                minName.title = name || '当前合成的文件名';
+            }
         }
 
         renderMeta() {
@@ -1598,10 +1637,10 @@
         }
 
         setDot(tone, title) {
-            const dot = $('[data-role=dot]', this.root);
-            if (!dot) return;
-            dot.className = 'pgw-dot ' + (tone || '');
-            dot.title = title || '';
+            this.root.querySelectorAll('[data-role=dot], [data-role=dot-min]').forEach(dot => {
+                dot.className = 'pgw-dot ' + (tone || '');
+                dot.title = title || '';
+            });
         }
     }
 
@@ -1698,14 +1737,23 @@
     .pgw-resize-b{left:0;right:8px;bottom:0;height:6px;cursor:ns-resize}
     .pgw-resize-br{right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize;
         background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.25) 50%)}
-    .pgw-head{display:flex;align-items:center;gap:5px;padding:5px 7px;background:rgba(255,255,255,.05);
+    .pgw-head{padding:5px 7px;background:rgba(255,255,255,.05);
         border-bottom:1px solid rgba(255,255,255,.1);cursor:move}
+    .pgw-head-full,.pgw-head-min{display:flex;align-items:center;gap:5px;width:100%;min-width:0}
+    .pgw-head-min{display:none}
+    .pgw.collapsed .pgw-head-full{display:none}
+    .pgw.collapsed .pgw-head-min{display:flex}
     .pgw-title{font-weight:600;font-size:12px;color:#eee;white-space:nowrap}
     .pgw-dot{width:7px;height:7px;border-radius:50%;background:#777;flex:0 0 auto}
     .pgw-dot.ok{background:#4caf50}.pgw-dot.bad{background:#e05252}
     .pgw-workid{color:#8ab4dc;font-size:11px}
     .pgw-sync{color:#8a8a8a;font-size:10px;white-space:nowrap;overflow:hidden;
         text-overflow:ellipsis;max-width:132px}
+    .pgw-min-name{flex:1 1 auto;min-width:0;overflow-x:auto;white-space:nowrap;
+        color:#cfd8e3;font-size:11px;scrollbar-width:none}
+    .pgw-min-name::-webkit-scrollbar{display:none}
+    .pgw-min-send{flex:0 0 auto}
+    .pgw-min-sync{flex:0 0 auto;color:#8a8a8a;font-size:10px;white-space:nowrap}
     .pgw-spacer{flex:1}
     .pgw-hbtn{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);color:#bbb;
         border-radius:4px;font-size:11px;padding:2px 5px;cursor:pointer;line-height:1.4;white-space:nowrap}

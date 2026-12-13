@@ -16,7 +16,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框，结果写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态，结果写进 title） |
 
 ## 硬约束
 
@@ -82,6 +82,11 @@
     `selectedPages` 为空或满选都下发 `pages: []`（网关按全量），只发真子集；换作品重置并收起，任务终态成功页显示 `✓N`
     但仍可点击，不自动加 `force`。status 行只承载即时反馈/终态/错误，不写「按映射预选」和逐页进度；
     母本最近同步时间显示在顶栏，保存设置不再提示「设置已保存」。
+20. **顶栏与互斥**：设置面板与页码区互斥，打开其中一个就把另一个收起（页码按钮回到「页码 ▾」）。
+    关闭按钮已移除（原来 `display:none` 后没有恢复入口）。折叠态只留 `.pgw-head-min`：左侧连接灯，
+    中间左对齐横向滚动文件名 + 右对齐「发送」，右侧纯时间戳（无「最新同步于:」）+ 展开按钮；
+    展开态仍用 `.pgw-head-full`。面板拖动/边框伸缩目前只绑 `mousedown/mousemove/mouseup`，手机 Edge
+    的触摸不会触发，且没设 `touch-action`；这是触摸端拖不动的根因，尚未实现修复。
 
 ## 提交纪律
 
