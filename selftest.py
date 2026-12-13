@@ -62,5 +62,32 @@ class NamingTest(unittest.TestCase):
         self.assertEqual(naming.ugoira_variant("a,b,c,d,123_p0.png", "gif"), "a,b,c,d,123_ugoira.gif")
 
 
+class JobDupeTest(unittest.TestCase):
+    """离线队列 clientId 幂等：同一 clientId 重发返回原 job，不新建任务。"""
+
+    def test_client_id_dedupe(self):
+        import copy
+        import tempfile
+        from pathlib import Path
+
+        from gateway import jobs
+
+        with tempfile.TemporaryDirectory() as d:
+            cfg = copy.copy(CFG)  # 沿用完整配置（Pixiv/Aria2 所需键齐全），只替换状态/图库路径
+            cfg.state_dir = Path(d)
+            cfg.libraries = {"main": Path(d) / "lib"}
+            cfg.default_library = "main"
+            cfg.library_path = lambda key: cfg.libraries.get(key)
+            store = jobs.JobStore(cfg)
+            payload = {"workId": "1329834", "filename": "", "clientId": "offline-1"}
+            first = store.submit(payload, MASTER)
+            self.assertTrue(first["ok"])
+            self.assertNotIn("dupe", first)
+            second = store.submit(payload, MASTER)
+            self.assertTrue(second.get("dupe"))
+            self.assertEqual(second["job"]["id"], first["job"]["id"])
+            self.assertEqual(len(store.jobs), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

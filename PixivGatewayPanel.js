@@ -55,7 +55,9 @@
     const LABEL_MIN = { other: 52, works: 102, characters: 77, preview: 56 };
     const CHIP_MIN = { other: 60, works: 87, characters: 87, preview: 105 };
     const STORAGE_TTL = 10 * 60 * 1000;
+    const STORAGE_STALE_MS = 24 * 60 * 60 * 1000;  // 快照 asOf 超过 24h，角标改黄底提示可能过期
     const STARTUP_MASTER_TIMEOUT = 3000;  // 启动时后台同步用短超时，不阻塞面板渲染
+    const QUEUE_KEY = 'pgw_queue';  // 离线任务队列（GM 持久化）
     const CHIP_LIMIT = 400;
 
     const SEP = ',';
@@ -170,6 +172,12 @@
         pendingInbox: 0,
         storage: null,
         storageAt: 0,
+        storageStale: false,
+
+        // 快照按网关地址 + 图库分键，换网关/换图库不串数据
+        storageCacheKey() {
+            return 'pgw_storage:' + (API.cfg.base || '') + '|' + (API.cfg.library || '');
+        },
 
         async loadMaster(force, timeout) {
             if (!this.master) {
@@ -202,12 +210,35 @@
             return true;
         },
 
+        // 启动时先读 GM 里的库存快照，让角标在后端不可用也能画出来。
+        restoreStorage() {
+            if (this.storage) return this.storage;
+            const cached = loadJson(this.storageCacheKey(), null);
+            if (cached && cached.snapshot && cached.snapshot.works) {
+                this.storage = cached.snapshot;
+                this.storageAt = cached.at || 0;
+            }
+            this.refreshStale();
+            return this.storage;
+        },
+
+        refreshStale() {
+            const asOf = Date.parse(this.storage && this.storage.asOf);
+            // 无 asOf 或未来时间按新鲜处理；超阈值标旧
+            this.storageStale = !!this.storage && Number.isFinite(asOf)
+                && (Date.now() - asOf > STORAGE_STALE_MS);
+        },
+
         async loadStorage(force) {
+            this.restoreStorage();
             if (!force && this.storage && Date.now() - this.storageAt < STORAGE_TTL) return this.storage;
             const res = await API.get('/api/storage');
             if (res.ok && res.data) {
                 this.storage = res.data;
                 this.storageAt = Date.now();
+                this.refreshStale();
+                // 只存成功拉到的完整快照；失败保留旧缓存，不清空
+                saveJson(this.storageCacheKey(), { at: this.storageAt, snapshot: res.data });
             }
             return this.storage;
         },
@@ -220,6 +251,61 @@
             const options = ((this.master || {})[cat] || {}).options || {};
             const v = options[tag];
             return typeof v === 'number' ? v : 0;
+        },
+    };
+
+    // ===================== 离线任务队列 =====================
+    // 网关不可达时把组好的 job 存入 GM，重连（启动/保存设置成功）后按序冲刷。
+    // clientId 由本端生成，服务端按它去重，避免重发产生重复下载。
+    // 第一版只队列化「用已有缓存 tag 组好的 job」；master 编辑仍走原有本地提示。
+    const Queue = {
+        items: null,
+
+        all() {
+            if (!this.items) {
+                const cached = loadJson(QUEUE_KEY, []);
+                this.items = Array.isArray(cached) ? cached : [];
+            }
+            return this.items;
+        },
+
+        save() { saveJson(QUEUE_KEY, this.all()); },
+
+        count() { return this.all().length; },
+
+        // 生成 clientId：时间 + 随机，避免同一毫秒内多次提交撞车
+        newClientId() {
+            return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        },
+
+        enqueue(payload) {
+            const item = Object.assign({}, payload);
+            if (!item.clientId) item.clientId = this.newClientId();
+            this.all().push(item);
+            this.save();
+            return item;
+        },
+
+        // 逐条提交：成功(202)或确定性拒绝(422 复核不通过)都出队；网络失败留队等下次。
+        async flush() {
+            const list = this.all();
+            if (!list.length) return 0;
+            let sent = 0;
+            for (let i = 0; i < list.length; i++) {
+                const item = list[i];
+                const res = await API.post('/api/jobs', item);
+                if ((res.status === 202 && res.data && res.data.jobId)
+                    || res.status === 422) {
+                    list.splice(i, 1);
+                    i--;
+                    sent++;
+                } else {
+                    // 网关又断了：停止本轮，剩下的下次再冲
+                    break;
+                }
+            }
+            this.save();
+            return sent;
         },
     };
 
@@ -1055,6 +1141,12 @@
                         this.setDot(ok ? 'ok' : 'bad',
                             ok ? '网关已连接'
                                 : (Store.master ? '网关未连接（使用母本缓存）' : Store.masterError));
+                        if (ok) {
+                            markDownloaded(true);
+                            Queue.flush().then(n => {
+                                if (n) this.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+                            });
+                        }
                         this.render();
                     };
                     // 与启动同语义：确认才绿，失败/超时必红；GM 不回调时兜底落定。
@@ -1171,6 +1263,12 @@
                 this.jobId = res.data.jobId;
                 this.setStatus('已提交：' + this.jobId, 'ok');
                 this.startPoll();
+                return;
+            }
+            // 网关不可达（onerror/ontimeout → status 0）：入队，重连后自动提交
+            if (res.status === 0) {
+                Queue.enqueue(payload);
+                this.setStatus('网关未连接，已加入待发送队列（' + Queue.count() + ' 条）', 'warn');
                 return;
             }
             if (res.status === 422 && res.data && res.data.error) {
@@ -1673,7 +1771,10 @@
         if (badgeObserver) badgeObserver.disconnect();
         try {
             a.style.position = 'relative';
-            a.appendChild(el('span', 'pgw-badge', '已下'));
+            const badge = el('span', 'pgw-badge', '已下');
+            // 快照过期用黄底提示可能过时（不写 title，用户要求）
+            if (Store.storageStale) badge.classList.add('stale');
+            a.appendChild(badge);
         } finally {
             if (badgeObserver) badgeObserver.observe(badgeHost, { childList: true, subtree: true });
         }
@@ -1729,6 +1830,12 @@
                     : (Store.master ? '网关未连接（使用母本缓存）' : (Store.masterError || '网关未连接')));
             // 启动时连缓存都没有：之前没法自动匹配，等母本到了补一次
             if (!hadMaster && ok && panel.meta) panel.autoMatch();
+            // 只在确认网关可达后才拉新库存快照；离线时保留缓存角标，不空请求
+            if (ok) markDownloaded(true);
+            // 重连成功后冲刷离线队列
+            if (ok) Queue.flush().then(n => {
+                if (n) panel.setStatus('待发送 ' + n + ' 条已提交', 'ok');
+            });
             panel.render();
         };
         // 兜底：GM 回调不来时也要落定状态灯（比请求超时再多给一点余量）。
@@ -1737,7 +1844,9 @@
 
         const id = artworkId();
         if (id) panel.openArtwork(id);
-        markDownloaded();
+        // 先用 GM 缓存把角标画出来（不请求），新快照等网关确认可达再拉
+        Store.restoreStorage();
+        scanBadges();
         panel.setStatus('选中标签后「发送到网关」，下载与动图转码都在 PC 上完成', '');
 
         let lastHref = location.href;
@@ -1913,6 +2022,7 @@
         color:#cfe6ff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px}
     .pgw-badge{position:absolute;top:2px;left:2px;background:rgba(45,125,45,.92);color:#fff;font-size:10px;
         padding:0 4px;border-radius:3px;pointer-events:none;line-height:15px}
+    .pgw-badge.stale{background:rgba(176,124,24,.94)}
     .pgw-content::-webkit-scrollbar,.pgw-preview::-webkit-scrollbar,.pgw-body::-webkit-scrollbar,
     .pgw-name-box::-webkit-scrollbar{width:8px;height:0}
     .pgw-content::-webkit-scrollbar-track,.pgw-preview::-webkit-scrollbar-track,

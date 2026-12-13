@@ -95,6 +95,13 @@
     绝不点亮绿灯——否则关掉服务刷新会一直绿。用 `settled/done` 标志让「成功回调」与「兜底 timer」只认
     第一次；兜底 timer 必须在 `GM_xmlhttpRequest` 不回调 `onerror/ontimeout`（移动端常见）时也能置红
     （启动 = 3000+1500ms，保存 = 21500ms）。失败灯 title 有缓存时写「网关未连接（使用母本缓存）」。
+23. **库存快照持久化 + 离线队列**：`/api/storage` 成功快照写 GM storage，键 `pgw_storage:<base>|<library>`；
+    启动先 `restoreStorage()` + `scanBadges()` 画缓存角标（不请求），确认网关可达后才 `markDownloaded(true)` 拉新。
+    `asOf` 超 `STORAGE_STALE_MS`(24h) 角标加 `.stale` 黄底（**不写 title**，用户明确不要）。缓存只喂角标，
+    不参与是否跳过下载判定（真源仍是服务端 ledger ∪ index）。`send()` 在 `status===0`（onerror/ontimeout）
+    时把 payload 入 `pgw_queue` 持久化队列，重连（启动/保存设置确认可达）后 `Queue.flush()` 按序冲刷；
+    202/422 出队、网络失败留队。每任务带 `clientId`，服务端 `JobStore.submit` 按它幂等去重（在文件名复核
+    之前，重发不因改名被拒），返回 `dupe` 标志。第一版只队列化用已有缓存 tag 组好的 job，master 编辑不排队。
 
 ## 提交纪律
 

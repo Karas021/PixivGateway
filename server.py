@@ -175,6 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             "state": job["state"],
             "warnings": job["warnings"],
             "poll": f"/api/jobs/{job['id']}",
+            "dupe": bool(result.get("dupe")),
         })
 
     def _naming(self):

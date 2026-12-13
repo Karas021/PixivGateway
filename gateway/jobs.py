@@ -82,6 +82,14 @@ class JobStore:
         self._worker.start()
 
     def submit(self, payload: dict, master) -> dict:
+        # clientId 幂等：离线队列重发同一个任务时返回原 job，避免重复下载。
+        # 去重要排在文件名复核之前——重发时文件名可能已被改名，不能因此拒绝。
+        client_id = util.s(payload.get("clientId"))
+        if client_id:
+            with self.lock:
+                for existing in self.jobs.values():
+                    if existing.get("clientId") == client_id:
+                        return {"ok": True, "status": 200, "job": existing, "dupe": True}
         work_id = util.s(payload.get("workId"))
         if not work_id.isdigit():
             raise ValueError("workId 必须是纯数字作品ID")
@@ -119,6 +127,7 @@ class JobStore:
 
         job = {
             "id": f"j{int(time.time() * 1000)}{os.getpid() % 1000}",
+            "clientId": client_id or None,
             "createdAt": util.now_iso(),
             "state": "queued",
             "workId": work_id,
