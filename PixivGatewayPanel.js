@@ -502,10 +502,18 @@
             const map = master.tagMap || {};
             const hits = [];
             const candidates = new Set();
-            meta.tags.forEach(tag => {
+            // ajax 返回的官方 tag 名（日文原名/オリジナル等）：兼容旧映射
+            (meta.tags || []).forEach(tag => {
                 candidates.add(tag);
                 const cleaned = cleanTag(tag);
                 if (cleaned && cleaned !== tag) candidates.add(cleaned);
+            });
+            // 网页上真实显示的标签文本：绑定键取的就是这个（中文翻译、AI生成 等
+            // 不在 ajax tags 里的文本），必须以它为准才能命中新绑的映射。
+            document.querySelectorAll(PAGE_TAG_SEL).forEach(link => {
+                if (panel && panel.root && panel.root.contains(link)) return;
+                const text = cleanTag((link.textContent || '').trim().replace(/^#+/, '').trim());
+                if (text) candidates.add(text);
             });
             candidates.forEach(tag => {
                 CATS.forEach(cat => {
@@ -1104,6 +1112,18 @@
             }
             this.render();
             markDownloaded();
+            // SPA 换页时网页标签 DOM 往往晚于 ajax meta 渲染；首次 match 时 DOM 文本可能
+            // 还没出来，导致中文翻译/AI生成这类绑定命不中。延迟补一次（autoSelect 幂等，
+            // 已选的不重复加），用 workId 校验防止旧页的补匹配污染新页。
+            const matchWork = this.meta.workId;
+            setTimeout(() => {
+                if (!this.meta || this.meta.workId !== matchWork || !Store.master) return;
+                const before = Naming.order.length;
+                Naming.autoSelect(this.meta);
+                if (Naming.order.length !== before) {
+                    this.render();
+                }
+            }, 1500);
         }
 
         // ---------- 交互 ----------

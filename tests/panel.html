@@ -700,8 +700,13 @@
         await new Promise(r => setTimeout(r, 400));
         const afterJp = (tbl['胡蝶しのぶ'] === undefined) && (tbl['蝴蝶忍'] === '丰川祥子');
         const cnStill = cn ? cn.classList.contains('pgw-tag-mapped') : false;
+        // 核心命中验证：中文翻译文本「蝴蝶忍」绑的映射，autoMatch 应命中规范名丰川祥子
+        document.querySelector('[data-act=bind]').click();
+        window.__pgw.Naming.clearAll();
+        window.__pgw.panel.autoMatch();
+        const cnHit = window.__pgw.Naming.order.some(x => x.cat === 'characters' && x.tag === '丰川祥子');
         document.title = 'DUAL both=' + both + ' rings=' + rings
-          + ' afterJp=' + afterJp + ' cnStill=' + cnStill
+          + ' afterJp=' + afterJp + ' cnStill=' + cnStill + ' cnHit=' + cnHit
           + ' posts=' + (window.__pgwMasterPosts || []).filter(x => x.pixivTag === '胡蝶しのぶ' || x.pixivTag === '蝴蝶忍').map(x => x.op + ':' + x.pixivTag).join(',');
       }, 300);
       return;
@@ -714,13 +719,18 @@
         if (chip) chip.click();
         const link = document.querySelector('.ai-only a');
         if (link) link.click();
-        setTimeout(() => {
+        setTimeout(async () => {
           const p = (window.__pgwMasterPosts || []).find(x => x.op === 'map-add' && x.pixivTag === 'AI生成') || {};
           const mapped = MASTER.tagMap.other['AI生成'];
+          const ring = link ? link.classList.contains('pgw-tag-mapped') : false;
+          // 核心命中验证：退出绑定→自动匹配，网页显示文本「AI生成」应命中规范名 AI作图
+          document.querySelector('[data-act=bind]').click();
+          window.__pgw.Naming.clearAll();
+          window.__pgw.panel.autoMatch();
+          const hit = window.__pgw.Naming.order.some(x => x.cat === 'other' && x.tag === 'AI作图');
           document.title = 'AITAG status=' + document.querySelector('[data-role=status]').textContent
             + ' key=' + (p.pixivTag || '-') + ' std=' + (p.standardTag || '-')
-            + ' cat=' + (p.category || '-') + ' mapped=' + (mapped || '-')
-            + ' ring=' + (link ? link.classList.contains('pgw-tag-mapped') : 'none');
+            + ' mapped=' + (mapped || '-') + ' ring=' + ring + ' autoHit=' + hit;
         }, 500);
       }, 300);
       return;

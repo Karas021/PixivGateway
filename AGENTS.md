@@ -131,6 +131,11 @@
     副标签会命中主标签的映射，又变回「绑一个两个都动」。
     可绑定范围 `PAGE_TAG_SEL = a[href*="/tags/"], li a[href*="pixiv.help"]`：后者覆盖「AI生成」这类
     href 指向说明文章、没有 /tags/ 的特殊标签（母本 other 已有 `AI生成→AI作图`）；不依赖 gtm class。
+    **命中规范名（`Naming.autoSelect`）必须用「网页显示文本 ∪ ajax tags」做候选**：ajax 的
+    `meta.tags` 只有官方名（胡蝶しのぶ/オリジナル），中文翻译（蝴蝶忍）与 AI生成 不在其中——
+    只按 ajax tags 查，绑了中文/AI生成 也命中不了。DOM 文本用 `PAGE_TAG_SEL` 收集（排除面板自身），
+    `cleanTag` 清洗；SPA 换页 DOM 晚于 meta 渲染，`autoMatch` 末尾延迟 1500ms 补一次（workId 校验，
+    autoSelect 幂等），否则晚渲染的标签首轮命不中。两套候选并存兼容旧映射（オリジナル→原创）。
     请求走 `POST /api/master-tag` 的 `op=map-add`（绑定）/ `map-remove`（解绑），直接改母本 tagMap；
     离线先本地改 `master.tagMap` 并以 `kind:'master'` 入同一队列，重连 flush 排在 job 之前（master → job）。
     **点已绑定标签 = 解绑**（按该标签自身 cat，不是目标的 cat；删的是 `mapped.key` 实际命中键），底栏只报规范名（不带类别前缀）。
