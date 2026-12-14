@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                 util.s(payload.get("standardTag")),
                 util.s(payload.get("category")),
                 util.s(payload.get("workId")),
+                bool(payload.get("overwrite")),
             )
         except inbox.InboxError as e:
             body = {"ok": False, "error": {"code": e.code, "message": e.message}}

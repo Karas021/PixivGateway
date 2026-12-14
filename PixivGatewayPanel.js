@@ -322,6 +322,32 @@
                 // 服务端母本已变：刷新缓存（短超时），重绘交给调用方，避免此处提前引用 panel
                 try { await Store.loadMaster(true, STARTUP_MASTER_TIMEOUT); } catch (e) { /* 不影响冲刷 */ }
             }
+
+            // 映射也要先于 job 冲刷：还没写进收件箱时，job 的文件名复核用不上新映射
+            let namingChanged = false;
+            let namingFail = false;
+            for (const item of list.filter(x => x.kind === 'naming')) {
+                const payload = Object.assign({}, item);
+                delete payload.kind;
+                delete payload.clientId;
+                const res = await API.post('/api/naming', payload);
+                if ((res.ok && res.data && res.data.ok) || res.status === 400 || res.status === 422) {
+                    list.splice(list.indexOf(item), 1);
+                    sent++;
+                    if (res.ok && res.data && res.data.ok) namingChanged = true;
+                } else {
+                    namingFail = true;
+                    break;
+                }
+            }
+            if (namingFail) {
+                this.save();
+                return sent;
+            }
+            if (namingChanged) {
+                try { await Store.loadMaster(true, STARTUP_MASTER_TIMEOUT); } catch (e) { /* 不影响冲刷 */ }
+            }
+
             for (let i = 0; i < list.length; i++) {
                 const item = list[i];
                 const res = await API.post('/api/jobs', item);
@@ -530,6 +556,8 @@
             this.press = null;       // 长按手势 {cat, tag, timer, x, y}
             this.menu = null;        // 当前打开的标签操作菜单
             this.pageOpen = false;   // 页码区默认折叠
+            this.mapMode = false;    // 网页标签 → 规范名 绑定模式
+            this.mapTarget = null;   // {cat, tag}，当前绑定的规范名目标
             this.selectedPages = new Set();  // 空 = 全量；满选也按全量下发
             this.donePages = new Set();      // 任务成功后在页码前显示 ✓
             this.dragEl = null;
@@ -722,14 +750,23 @@
                 const act = e.target.closest('[data-act]');
                 if (act) {
                     if (act.dataset.act === 'work') {
+                        if (this.mapMode && act.dataset.cat === 'works') {
+                            this.armMapTarget('works', act.dataset.work);
+                            this.render();
+                            this.applyMapTargetHighlight();
+                            return;
+                        }
                         return this.onWorkClick(act.dataset.work, !!e.target.closest('.pgw-circle'));
                     }
                     return this.action(act.dataset.act, act);
                 }
                 const chip = e.target.closest('.pgw-chip');
                 if (chip && chip.dataset.cat) {
-                    Naming.toggle(chip.dataset.cat, chip.dataset.tag);
+                    // 绑定模式下点规范名只是选目标，不改变选中状态
+                    if (this.mapMode) this.armMapTarget(chip.dataset.cat, chip.dataset.tag);
+                    else Naming.toggle(chip.dataset.cat, chip.dataset.tag);
                     this.render();
+                    if (this.mapMode) this.applyMapTargetHighlight();
                     return;
                 }
                 const tool = e.target.closest('.pgw-tool');
@@ -758,6 +795,7 @@
             this.makeDraggable();
             this.makeSortable();
             this.bindSplitters();
+            this.bindPageTags();
         }
 
         // ---------- 标签长按：编辑 / 删除 ----------
@@ -776,6 +814,7 @@
             };
 
             box.addEventListener('pointerdown', (e) => {
+                if (this.mapMode) return;  // 绑定模式下不触发长按编辑/删除
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                 const chip = chipOf(e.target);
                 if (!chip) return;
@@ -806,6 +845,7 @@
             }, true);
             // 右键同样打开菜单（桌面端更顺手）
             box.addEventListener('contextmenu', (e) => {
+                if (this.mapMode) return;
                 const chip = chipOf(e.target);
                 if (!chip) return;
                 e.preventDefault();
@@ -1102,6 +1142,144 @@
             if (doRender) this.render();
         }
 
+        // ---------- 网页标签 → 规范名 绑定 ----------
+        bindPageTags() {
+            // 捕获阶段拦截，抢在 pixiv 自己的跳转处理之前；面板内的点击不拦
+            window.addEventListener('click', (e) => {
+                if (!this.mapMode) return;
+                if (this.root && this.root.contains(e.target)) return;
+                const link = e.target && e.target.closest ? e.target.closest('a[href*="/tags/"]') : null;
+                if (!link) return;
+                e.preventDefault();
+                e.stopPropagation();
+                this.bindPageTag(link);
+            }, true);
+            document.addEventListener('keydown', (e) => {
+                if (!this.mapMode || e.key !== 'Escape') return;
+                if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+                this.toggleMapMode();
+            });
+        }
+
+        toggleMapMode(btn) {
+            this.mapMode = !this.mapMode;
+            this.mapTarget = null;
+            const b = btn || $('[data-act=bind]', this.root);
+            if (b) b.classList.toggle('on', this.mapMode);
+            if (this.mapMode) {
+                this.highlightPageTags();
+                this.setStatus('绑定模式：点面板规范名定目标 → 点网页标签绑定（Esc 退出）', 'warn');
+            } else {
+                this.clearPageTagHighlight();
+                this.setStatus('', '');
+            }
+            this.render();
+        }
+
+        armMapTarget(cat, tag) {
+            this.mapTarget = { cat, tag };
+            this.setStatus('目标：' + (CAT_LABEL[cat] || cat) + '「' + tag + '」——点网页上的标签绑定', 'warn');
+        }
+
+        applyMapTargetHighlight() {
+            this.root.querySelectorAll('.mapping-target').forEach(n => n.classList.remove('mapping-target'));
+            if (!this.mapTarget) return;
+            const { cat, tag } = this.mapTarget;
+            const node = [...this.root.querySelectorAll('.pgw-chip[data-cat][data-tag]')]
+                .find(n => n.dataset.cat === cat && n.dataset.tag === tag);
+            if (node) node.classList.add('mapping-target');
+        }
+
+        cleanPageTag(text) {
+            return String(text || '')
+                .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
+                .replace(/\s*[\d,]+\+?\s*(users入り|加入书籤|ブックマーク|bookmarks?|收藏)\s*$/i, '')
+                .trim();
+        }
+
+        // 键优先取 href 里的日文原名：作品页上「原创」显示中文、href 却是 /tags/オリジナル/，
+        // 只按显示文本绑定会与接口返回的 tag 对不上。翻译标签与原文标签同 href 也自然合并。
+        pageTagInfo(link) {
+            const m = (link.getAttribute('href') || '').match(/\/tags\/([^/?#]+)/);
+            let key = '';
+            if (m) {
+                try { key = decodeURIComponent(m[1]); } catch (e) { key = m[1]; }
+            }
+            const text = this.cleanPageTag((link.textContent || '').trim().replace(/^#+/, '').trim());
+            return { key: this.cleanPageTag(key), text };
+        }
+
+        findMappedTarget(link) {
+            const { key, text } = this.pageTagInfo(link);
+            const map = (Store.master && Store.master.tagMap) || {};
+            for (const cat of CATS) {
+                const table = map[cat] || {};
+                if (key && table[key]) return { cat, tag: table[key] };
+                if (text && text !== key && table[text]) return { cat, tag: table[text] };
+            }
+            return null;
+        }
+
+        highlightPageTags() {
+            document.querySelectorAll('a[href*="/tags/"]').forEach(link => {
+                if (this.root && this.root.contains(link)) return;
+                link.classList.add('pgw-tag-mappable');
+                const mapped = this.findMappedTarget(link);
+                if (mapped) {
+                    link.classList.add('pgw-tag-mapped');
+                    link.dataset.pgwTitle = link.title || '';
+                    link.title = '已绑定到' + (CAT_LABEL[mapped.cat] || mapped.cat) + '：' + mapped.tag;
+                }
+            });
+        }
+
+        clearPageTagHighlight() {
+            document.querySelectorAll('.pgw-tag-mappable, .pgw-tag-mapped').forEach(link => {
+                if (Object.prototype.hasOwnProperty.call(link.dataset, 'pgwTitle')) {
+                    link.title = link.dataset.pgwTitle;
+                    delete link.dataset.pgwTitle;
+                }
+                link.classList.remove('pgw-tag-mappable', 'pgw-tag-mapped');
+            });
+        }
+
+        async bindPageTag(link) {
+            if (!this.mapTarget) {
+                this.setStatus('请先点面板里的规范名作为目标', 'warn');
+                return;
+            }
+            const { key, text } = this.pageTagInfo(link);
+            if (!key) return;
+            const { cat, tag } = this.mapTarget;
+            const payload = {
+                op: 'add', pixivTag: key, standardTag: tag, category: cat,
+                workId: (this.meta && this.meta.workId) || '', overwrite: true,
+            };
+            // 本地先覆盖：同一网页标签在别的分类的旧记录一并清掉（与后端 append 覆盖同语义）
+            const master = Store.master;
+            if (master) {
+                const map = master.tagMap || (master.tagMap = {});
+                CATS.forEach(c => { if (c !== cat && map[c] && key in map[c]) delete map[c][key]; });
+                (map[cat] || (map[cat] = {}))[key] = tag;
+            }
+            const res = await API.post('/api/naming', payload);
+            const label = (CAT_LABEL[cat] || cat) + '「' + tag + '」';
+            if (res.ok && res.data && res.data.ok) {
+                link.classList.add('pgw-tag-mappable', 'pgw-tag-mapped');
+                link.dataset.pgwTitle = link.title || '';
+                link.title = '已绑定到' + label;
+                this.setStatus('已绑定：' + (text || key) + ' → ' + label, 'ok');
+            } else if (res.status === 0) {
+                Queue.enqueue(payload, 'naming');
+                this.setStatus('网关未连接，已本地绑定并待发送（' + Queue.count() + ' 条）：'
+                    + (text || key) + ' → ' + label, 'warn');
+            } else {
+                this.setStatus('绑定失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
+            }
+            this.render();
+            this.applyMapTargetHighlight();
+        }
+
         toolAction(tool, cat) {
             if (tool === 'add') {
                 if (this.addCat === cat) {
@@ -1164,6 +1342,9 @@
                     return;
                 case 'rematch':
                     this.autoMatch();
+                    return;
+                case 'bind':
+                    this.toggleMapMode();
                     return;
                 case 'settings': {
                     const box = $('[data-role=settings]', this.root);
@@ -1657,6 +1838,10 @@
             rematch.dataset.act = 'rematch';
             rematch.title = '按当前作品标签重新匹配并选中';
             tools.appendChild(rematch);
+            const bindBtn = el('button', 'pgw-tool pgw-tool-label pgw-bind-btn', '绑定');
+            bindBtn.dataset.act = 'bind';
+            bindBtn.title = '网页标签绑定：开启后点面板规范名定目标，再点网页标签即可绑定（Esc 退出）';
+            tools.appendChild(bindBtn);
             label.appendChild(tools);
             row.appendChild(label);
 
@@ -1992,6 +2177,10 @@
     .pgw-tool.on{background:rgba(230,170,50,.28);border-color:rgba(230,170,50,.65);color:#ffd48a}
     .pgw-tool-wide{width:40px;height:20px;border-radius:4px;font-size:10px}
     .pgw-tool-label{width:48px;height:20px;border-radius:4px;font-size:10px;padding:0 1px;white-space:nowrap}
+    .pgw-bind-btn.on{background:rgba(120,200,255,.32);border-color:rgba(140,210,255,.85);color:#eaf6ff}
+    .pgw-chip.mapping-target,.pgw-tab.mapping-target{outline:2px solid #e0a92e;outline-offset:1px}
+    a.pgw-tag-mappable{outline:1px dashed rgba(120,200,255,.95)!important;outline-offset:2px;cursor:crosshair!important}
+    a.pgw-tag-mapped{outline-style:solid!important;outline-color:rgba(126,211,126,.95)!important}
     .pgw-tool-text{font-size:10px;font-weight:600}
     .pgw-add-box{display:inline-flex;align-items:center;gap:3px}
     .pgw-add-btn{font-size:13px;line-height:1;padding:0}

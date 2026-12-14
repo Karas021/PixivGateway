@@ -56,6 +56,8 @@
 9. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
    `standardTag` 必须在母本白名单里，否则 422（防止造孤儿）；同一 `pixivTag` 已有**别的**待合并项
    时 409 `PENDING_CONFLICT`（两条冲突映射同时待合并，合并时谁赢说不清）。
+   面板「绑定网页标签」走 `overwrite:true` 显式跳过这两项冲突检查（后写覆盖，符合 `overlay_inbox` 语义）；
+   白名单校验仍在，且**不写变更 JSON**（用户明确不要审计记录）。
 10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。`index_paths` 接受 str/list，
     目录自动展开 `index_*.json`（跳过 test*），文件直接用；改这里别忘了 `_expand_index_paths`。
 11. **库存不要加磁盘校验**：`/api/storage` 只读台账 + 索引，删了图仍然显示已下载。曾经做过「提交时校验文件在不在、
@@ -110,6 +112,12 @@
     `Queue.flush()` **先冲 master 再冲 job**：离线新增的 tag 若还不在服务端母本，job 会被 UNKNOWN_TAG 拒。
     master 成功(200)/确定性拒绝(400/422)都出队（重复删除类错误不该卡死队列），网络失败留队且本轮不再发 job；
     有成功则用短超时 `loadMaster(true, 3000)` 刷新母本，重绘由调用方在 flush 的 `.then` 里做。
+25. **网页标签绑定**：预览工具栏「绑定」按钮进入映射模式；先点面板规范名 chip 定 `standardTag`，再点网页标签
+    完成绑定。`pixivTag` 键**取 `<a href="/tags/...">` 解码后的日文原名**，不取显示文本——Pixiv 的「原创」等
+    加粗/翻译标签结构里没有 `gtm-new-work-tag-event-click`，按 class 找会漏；翻译标签也按 href 归到同一原名。
+    请求走 `POST /api/naming`，带 `category/pixivTag/standardTag/overwrite:true`；离线时本地先写 `master.tagMap`
+    并以 `kind:'naming'` 入同一队列，重连 flush 时排在 job 之前（顺序：master → naming → job）。Esc 或再点
+    按钮退出，不做变更审计 JSON。
 
 ## 提交纪律
 

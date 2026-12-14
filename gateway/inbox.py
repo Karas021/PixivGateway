@@ -52,6 +52,7 @@ def add(
     standard_tag: str,
     category: str,
     work_id: str = "",
+    overwrite: bool = False,
 ) -> dict:
     pixiv_tag = util.s(pixiv_tag)
     standard_tag = util.s(standard_tag)
@@ -80,7 +81,9 @@ def add(
         )
 
     current = (master.tag_map.get(category) or {}).get(pixiv_tag)
-    if current and current != standard_tag:
+    # overwrite=True：面板「绑定」明确要求覆盖旧映射。inbox 是 append-only，
+    # master.overlay_inbox 按记录顺序覆盖同一键，后追加的记录自然生效。
+    if not overwrite and current and current != standard_tag:
         raise InboxError(
             409,
             "MAPPING_CONFLICT",
@@ -97,7 +100,7 @@ def add(
             if (r.get("standardTag") == standard_tag and r.get("category") == category):
                 return {"accepted": False, "duplicate": True, "record": r,
                         "pending": len(pending(state_dir))}
-            if r.get("standardTag") != standard_tag:
+            if not overwrite and r.get("standardTag") != standard_tag:
                 # 同一原始 tag 已有另一条待合并映射：不能悄悄并存，否则合并时谁赢说不清
                 raise InboxError(
                     409,

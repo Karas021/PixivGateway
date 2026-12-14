@@ -89,5 +89,31 @@ class JobDupeTest(unittest.TestCase):
             self.assertEqual(len(store.jobs), 1)
 
 
+class InboxOverwriteTest(unittest.TestCase):
+    """面板「绑定」覆盖已有映射：append-only inbox 靠后写覆盖，overlay 里应看到新目标。"""
+
+    def test_overwrite_existing_mapping(self):
+        import tempfile
+        from pathlib import Path
+
+        from gateway import inbox
+
+        cat = "other"
+        names = list(((MASTER.data.get(cat) or {}).get("options") or {}).keys())
+        self.assertGreaterEqual(len(names), 2)
+        key = "__selftest_page_tag__"
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d)
+            first = inbox.add(state, MASTER, "v1", key, names[0], cat)
+            self.assertTrue(first["accepted"])
+            with self.assertRaises(inbox.InboxError) as ctx:
+                inbox.add(state, MASTER, "v1", key, names[1], cat)
+            self.assertEqual(ctx.exception.status, 409)
+            forced = inbox.add(state, MASTER, "v1", key, names[1], cat, overwrite=True)
+            self.assertTrue(forced["accepted"])
+            view = master.overlay_inbox(MASTER.data, inbox.load(state))
+            self.assertEqual(view["tagMap"][cat][key], names[1])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
