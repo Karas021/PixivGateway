@@ -196,7 +196,12 @@
         // 模拟移动端 GM：连接失败但既不 onload 也不 onerror/ontimeout（回调永远不来）。
         return;
       }
-      const ver = 'test' + Object.keys(MASTER.works.options).length;
+      // 默认 ver 只跟母本结构走；#bindrefresh=1 时把 tagMap 也算进签名，
+      // 模拟后端 inbox.view_version：绑定写映射后版本变化，刷新应拿到 200 而非 304。
+      const mapSig = Object.keys(MASTER.tagMap).map(c => c + ':' + JSON.stringify(MASTER.tagMap[c])).join('|');
+      const ver = location.hash.includes('bindrefresh=1')
+        ? 'test' + Object.keys(MASTER.works.options).length + '-' + mapSig.length + '-' + mapSig
+        : 'test' + Object.keys(MASTER.works.options).length;
       const inm = (opt.headers && (opt.headers['If-None-Match'] || opt.headers['if-none-match'])) || '';
       if (inm && inm.replace(/^"|"$/g, '') === ver) return reply(304, null);
       return reply(200, MASTER, 'X-Master-Version: ' + ver + '\r\nX-Inbox-Pending: 2\r\n');
@@ -599,6 +604,30 @@
         document.title = 'MAPPED early=' + early + ' in=' + inMode + ' after=' + className()
           + ' title=' + (link ? link.title : '-');
       }, 900);
+      return;
+    }
+    if (location.hash.includes('bindrefresh=1')) {
+      // 绑定要能落盘：绑完读 GM 缓存，再模拟刷新（清内存重拉），映射都应保留
+      setTimeout(() => {
+        document.querySelector('[data-act=bind]').click();
+        const chip = document.querySelector('.pgw-chip[data-cat="other"][data-tag="原创"]');
+        if (chip) chip.click();
+        const link = document.querySelector('a[href*="%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB"]');
+        if (link) link.click();
+        setTimeout(async () => {
+          const cached = JSON.parse(window.__gmStore.pgw_master || 'null');
+          const inCache = !!(cached && cached.data && cached.data.tagMap
+            && cached.data.tagMap.other['オリジナル'] === '原创');
+          // 模拟刷新：清掉内存 master 与 version，让 loadMaster 从缓存读+上网核对
+          const S = window.__pgw.Store;
+          S.master = null; S.masterVersion = '';
+          const ok = await S.loadMaster(true);
+          const after = !!(S.master && S.master.tagMap
+            && S.master.tagMap.other['オリジナル'] === '原创');
+          document.title = 'BINDREFRESH cache=' + inCache + ' reload=' + ok + ' after=' + after
+            + ' key=' + ((window.__pgwNamingPosts || [])[0] || {}).pixivTag;
+        }, 600);
+      }, 300);
       return;
     }
     if (location.hash.includes('bind422=1')) {

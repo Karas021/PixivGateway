@@ -58,6 +58,14 @@
    时 409 `PENDING_CONFLICT`（两条冲突映射同时待合并，合并时谁赢说不清）。
    面板「绑定网页标签」走 `overwrite:true` 显式跳过这两项冲突检查（后写覆盖，符合 `overlay_inbox` 语义）；
    白名单校验仍在，且**不写变更 JSON**（用户明确不要审计记录）。
+   **同名映射（`pixivTag == standardTag`）允许写**：面板 `autoSelect` 只认 `tagMap` 条目，白名单里的名字
+   没有映射就不会被自动选中；`椎名立希→椎名立希` 这类 identity 映射是自动选中必需的，overlay 与 tag_sync
+   合并都幂等，别再加回 `IDENTITY_MAP` 拒绝。不在白名单的同名映射仍 422 `UNKNOWN_STANDARD_TAG`。
+   **`/api/master` 的 ETag 用 `inbox.view_version(母本sha1, pending)`**：绑定只写 inbox 不改母本，
+   版本必须把 inbox 计进去，否则面板带旧 `If-None-Match` 收到 304、永远拉不到 overlay 的新映射（刷新即丢）；
+   `X-Master-Version` 头也返回这个复合版本（面板拿它当下次 If-None-Match）。写进 inbox 记录的
+   `masterVersion` 仍是母本 sha1，两者用途不同别混。`bindPageTag` 成功/离线入队后调 `Store.persistMaster()`
+   把本地改过的母本写回 GM 缓存 `pgw_master`，离线刷新也不丢。
 10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。`index_paths` 接受 str/list，
     目录自动展开 `index_*.json`（跳过 test*），文件直接用；改这里别忘了 `_expand_index_paths`。
 11. **库存不要加磁盘校验**：`/api/storage` 只读台账 + 索引，删了图仍然显示已下载。曾经做过「提交时校验文件在不在、

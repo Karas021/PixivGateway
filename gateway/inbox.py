@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -44,6 +45,21 @@ def pending(state_dir: Path) -> list[dict]:
     return [r for r in load(state_dir) if not r.get("mergedAt")]
 
 
+def view_version(base: str, additions: list[dict]) -> str:
+    """母本版本 + inbox 未合并映射的签名，供 /api/master 的 ETag 使用。
+
+    绑定只写 inbox、不改母本文件；若 ETag 只用母本 sha1，inbox 变化后面板带旧
+    If-None-Match 会收到 304，永远拉不到 overlay 后的新映射（刷新即丢失）。
+    """
+    if not additions:
+        return base
+    sig = "|".join(
+        f"{r.get('id')}:{r.get('op')}:{r.get('pixivTag')}:{r.get('standardTag')}:{r.get('category')}"
+        for r in additions
+    )
+    return hashlib.sha1((base + "|" + sig).encode("utf-8")).hexdigest()[:12]
+
+
 def add(
     state_dir: Path,
     master,
@@ -61,8 +77,9 @@ def add(
         raise InboxError(422, "MISSING_FIELD", "pixivTag 与 standardTag 都不能为空")
     if category not in ("works", "characters", "other"):
         raise InboxError(422, "BAD_CATEGORY", "category 只能是 works/characters/other")
-    if pixiv_tag == standard_tag:
-        raise InboxError(422, "IDENTITY_MAP", "原始 tag 与规范名相同，无需映射")
+    # 同名映射是允许的：面板 autoSelect 只认 tagMap 的「pixivTag→规范名」条目，
+    # 名字本身已在白名单、但 tagMap 没有它时，网页上出现该标签不会被自动选中。
+    # 记一条「椎名立希→椎名立希」才能让它在作品页被选中（overlay 与 tag_sync 合并都幂等）。
 
     if standard_tag not in master.all_tags:
         raise InboxError(

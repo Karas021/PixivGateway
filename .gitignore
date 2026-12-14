@@ -1,4 +1,5 @@
 config/settings.json
+.workbuddy/
 state/
 logs/
 *.pyc

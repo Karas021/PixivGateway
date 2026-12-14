@@ -221,6 +221,13 @@
             return true;
         },
 
+        // 本地母本被改动（绑定映射）后落盘：刷新/关页再从 GM 读回时映射不丢。
+        // version 沿用旧值：后端把 inbox 计进 ETag，下次请求版本必然不同，会拉回权威视图。
+        persistMaster() {
+            if (!this.master) return;
+            saveJson('pgw_master', { at: Date.now(), data: this.master, version: this.masterVersion });
+        },
+
         // 启动时先读 GM 里的库存快照，让角标在后端不可用也能画出来。
         restoreStorage() {
             if (this.storage) return this.storage;
@@ -1295,12 +1302,14 @@
             const res = await API.post('/api/naming', payload);
             const label = (CAT_LABEL[cat] || cat) + '「' + tag + '」';
             if (res.ok && res.data && res.data.ok) {
+                Store.persistMaster();
                 link.classList.add('pgw-tag-mappable', 'pgw-tag-mapped');
                 link.dataset.pgwTitle = link.title || '';
                 link.title = '已绑定到' + label;
                 this.setStatus('已绑定：' + (text || key) + ' → ' + label, 'ok');
             } else if (res.status === 0) {
                 Queue.enqueue(payload, 'naming');
+                Store.persistMaster();
                 this.setStatus('网关未连接，已本地绑定并待发送（' + Queue.count() + ' 条）：'
                     + (text || key) + ' → ' + label, 'warn');
             } else {

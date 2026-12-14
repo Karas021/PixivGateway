@@ -143,16 +143,17 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- 接口 ----------
     def _master(self):
         version, data, _ = master.current(CFG.master_path)
-        if (self.headers.get("If-None-Match") or "").strip('"') == version:
+        pending = inbox.pending(CFG.state_dir)
+        view_version = inbox.view_version(version, pending)
+        if (self.headers.get("If-None-Match") or "").strip('"') == view_version:
             self.send_response(304)
-            self.send_header("ETag", f'"{version}"')
+            self.send_header("ETag", f'"{view_version}"')
             self.end_headers()
             return
-        pending = inbox.pending(CFG.state_dir)
         view = master.overlay_inbox(data, pending)
         _send(self, 200, view, {
-            "ETag": f'"{version}"',
-            "X-Master-Version": version,
+            "ETag": f'"{view_version}"',
+            "X-Master-Version": view_version,
             "X-Inbox-Pending": str(len(pending)),
             "Cache-Control": "no-cache",
         })

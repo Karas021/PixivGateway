@@ -89,6 +89,54 @@ class JobDupeTest(unittest.TestCase):
             self.assertEqual(len(store.jobs), 1)
 
 
+class InboxIdentityTest(unittest.TestCase):
+    """同名映射要能写：名字已在白名单、但 tagMap 没有它时，作品页无法自动选中。"""
+
+    def test_identity_mapping_accepted(self):
+        import tempfile
+        from pathlib import Path
+
+        from gateway import inbox
+
+        cat = "characters"
+        names = list(((MASTER.data.get(cat) or {}).get("options") or {}).keys())
+        self.assertGreaterEqual(len(names), 1)
+        name = names[0]
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d)
+            out = inbox.add(state, MASTER, "v1", name, name, cat)
+            self.assertTrue(out["accepted"])
+            view = master.overlay_inbox(MASTER.data, inbox.load(state))
+            self.assertEqual(view["tagMap"][cat][name], name)
+
+    def test_identity_still_checks_whitelist(self):
+        import tempfile
+        from pathlib import Path
+
+        from gateway import inbox
+
+        fake = "__not_in_whitelist__"
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(inbox.InboxError) as ctx:
+                inbox.add(Path(d), MASTER, "v1", fake, fake, "characters")
+            self.assertEqual(ctx.exception.code, "UNKNOWN_STANDARD_TAG")
+
+
+class InboxViewVersionTest(unittest.TestCase):
+    """ETag 必须纳入 inbox：绑定写 inbox 不改母本，版本也要变，否则面板 304 拉不到新映射。"""
+
+    def test_version_changes_with_pending(self):
+        from gateway import inbox
+
+        self.assertEqual(inbox.view_version("base", []), "base")
+        a = [{"id": 1, "op": "add", "pixivTag": "x", "standardTag": "X", "category": "other"}]
+        b = [{"id": 2, "op": "add", "pixivTag": "y", "standardTag": "Y", "category": "other"}]
+        v1 = inbox.view_version("base", a)
+        self.assertNotEqual(v1, "base")
+        self.assertEqual(v1, inbox.view_version("base", a))  # 同内容稳定
+        self.assertNotEqual(v1, inbox.view_version("base", a + b))  # 新增映射要变
+
+
 class InboxOverwriteTest(unittest.TestCase):
     """面板「绑定」覆盖已有映射：append-only inbox 靠后写覆盖，overlay 里应看到新目标。"""
 
