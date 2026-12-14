@@ -50,6 +50,9 @@
     };
     const POLL_INTERVAL = 1500;
     const POLL_MAX_FAILS = 5;   // 连续失败到这个数就停轮询，避免网关不可达时无限重试
+    // 可绑定的网页标签链接：普通 /tags/ 链接 + 作品页标签区里指向 pixiv.help 的
+    // 特殊标签（如「AI生成」，href 是说明文章、没有 /tags/）。识别用文本，不看 gtm class。
+    const PAGE_TAG_SEL = 'a[href*="/tags/"], li a[href*="pixiv.help"]';
     // 与 CSS 对齐的尺寸基准（改样式时一起改）
     const CHIP_H = 23, CHIP_GAP = 4, CONTENT_PAD = 10;
     const LABEL_MIN = { other: 52, works: 102, characters: 77, preview: 56 };
@@ -1155,7 +1158,7 @@
             window.addEventListener('click', (e) => {
                 if (!this.mapMode) return;
                 if (this.root && this.root.contains(e.target)) return;
-                const link = e.target && e.target.closest ? e.target.closest('a[href*="/tags/"]') : null;
+                const link = e.target && e.target.closest ? e.target.closest(PAGE_TAG_SEL) : null;
                 if (!link) return;
                 e.preventDefault();
                 e.stopPropagation();
@@ -1208,31 +1211,36 @@
                 .trim();
         }
 
-        // 键优先取 href 里的日文原名：作品页上「原创」显示中文、href 却是 /tags/オリジナル/，
-        // 只按显示文本绑定会与接口返回的 tag 对不上。翻译标签与原文标签同 href 也自然合并。
+        // 键取每个 link 自己的显示文本（清洗后）：日文主标签「胡蝶しのぶ」与中文副标签
+        // 「蝴蝶忍」共用同一个 href，若按 href 取键就会被合并成一条；按文本取才能各绑各的。
+        // href 解码值只作 fallback（文本为空时）与旧映射兼容查询，不再当主键。
         pageTagInfo(link) {
             const m = (link.getAttribute('href') || '').match(/\/tags\/([^/?#]+)/);
-            let key = '';
+            let hrefKey = '';
             if (m) {
-                try { key = decodeURIComponent(m[1]); } catch (e) { key = m[1]; }
+                try { hrefKey = decodeURIComponent(m[1]); } catch (e) { hrefKey = m[1]; }
             }
             const text = this.cleanPageTag((link.textContent || '').trim().replace(/^#+/, '').trim());
-            return { key: this.cleanPageTag(key), text };
+            return { key: text || this.cleanPageTag(hrefKey), text, hrefKey: this.cleanPageTag(hrefKey) };
         }
 
+        // 查映射只按本 link 的显示文本（=绑定键）。绝不能按 hrefKey 兜底：日文主标签与
+        // 中文副标签同 href，兜底会让两个 link 互相命中对方的映射，又变回「绑一个两个都动」。
+        // 母本里「原创/オリジナル/Original」本来就各是一条独立键，纯文本查询能各自命中。
         findMappedTarget(link) {
             const { key, text } = this.pageTagInfo(link);
+            const k = key || text;
+            if (!k) return null;
             const map = (Store.master && Store.master.tagMap) || {};
             for (const cat of CATS) {
                 const table = map[cat] || {};
-                if (key && table[key]) return { cat, tag: table[key] };
-                if (text && text !== key && table[text]) return { cat, tag: table[text] };
+                if (table[k]) return { cat, tag: table[k], key: k };
             }
             return null;
         }
 
         highlightPageTags() {
-            document.querySelectorAll('a[href*="/tags/"]').forEach(link => {
+            document.querySelectorAll(PAGE_TAG_SEL).forEach(link => {
                 if (this.root && this.root.contains(link)) return;
                 link.classList.add('pgw-tag-mappable');
                 const mapped = this.findMappedTarget(link);
@@ -1255,7 +1263,7 @@
         // 母本就绪 / 映射变化后刷新网页标签上的常驻绿圈（与绑定模式无关）。
         refreshMappedPageTags() {
             if (this.mapMode) return;  // 绑定模式里由 highlightPageTags 统一处理
-            document.querySelectorAll('a[href*="/tags/"]').forEach(link => {
+            document.querySelectorAll(PAGE_TAG_SEL).forEach(link => {
                 if (this.root && this.root.contains(link)) return;
                 const mapped = this.findMappedTarget(link);
                 if (mapped) {
@@ -1283,13 +1291,15 @@
             const { key, text } = this.pageTagInfo(link);
             if (!key) return;
             const { cat, tag } = this.mapTarget;
-            // 点已绑定的标签 = 解绑：按该标签自身的分类删（不是目标的分类）。
+            // 点已绑定的标签 = 解绑：按该标签自身的分类删（不是目标的分类），
+            // 且删的是实际命中的键（可能是兼容旧映射的 hrefKey），不是本 link 的显示文本。
             // 目标此时只作为「先选规范名」的前提，不参与解绑内容。
             const mapped = this.findMappedTarget(link);
             const unbind = !!mapped;
             const opCat = unbind ? mapped.cat : cat;
+            const bindKey = unbind ? mapped.key : key;  // 绑定键=显示文本；解绑键=命中的实际键
             const payload = unbind
-                ? { op: 'map-remove', category: opCat, pixivTag: key }
+                ? { op: 'map-remove', category: opCat, pixivTag: bindKey }
                 : { op: 'map-add', category: cat, pixivTag: key, standardTag: tag };
 
             // 本地先改 tagMap（与后端同语义），失败分支再回滚
@@ -1298,8 +1308,8 @@
             if (master) {
                 const map = master.tagMap || (master.tagMap = {});
                 if (unbind) {
-                    undo = { cat: opCat, key, prev: map[opCat] ? map[opCat][key] : undefined };
-                    if (map[opCat]) delete map[opCat][key];
+                    undo = { cat: opCat, key: bindKey, prev: map[opCat] ? map[opCat][bindKey] : undefined };
+                    if (map[opCat]) delete map[opCat][bindKey];
                 } else {
                     undo = { cat, key, prev: map[cat] ? map[cat][key] : undefined,
                              others: [] };

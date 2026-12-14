@@ -16,7 +16,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）看映射行为，结果写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）看映射行为，结果写进 title） |
 
 ## 硬约束
 
@@ -124,11 +124,16 @@
     master 成功(200)/确定性拒绝(400/422)都出队（重复删除类错误不该卡死队列），网络失败留队且本轮不再发 job；
     有成功则用短超时 `loadMaster(true, 3000)` 刷新母本，重绘由调用方在 flush 的 `.then` 里做。
 25. **网页标签绑定**：预览工具栏「绑定」按钮进入映射模式；**先点面板规范名定目标（硬前提）**，再点网页标签。
-    `pixivTag` 键**取 `<a href="/tags/...">` 解码后的日文原名**，不取显示文本——Pixiv 的「原创」等
-    加粗/翻译标签结构里没有 `gtm-new-work-tag-event-click`，按 class 找会漏；翻译标签也按 href 归到同一原名。
+    `pixivTag` 键**取每个 link 自己的显示文本**（`pageTagInfo().key`，清洗后缀/零宽字符），与参考脚本
+    `PixivFileNameEditor.js::getPageTagText()` 同语义。日文主标签「胡蝶しのぶ」与中文副标签「蝴蝶忍」
+    共用同一个 href，**按 href 取键会把两者并成一条**；按文本取才能各绑各的，母本 tagMap 本来就是
+    一个规范名配多条多语言键。`findMappedTarget` 也只按文本查，**绝不能按 hrefKey 兜底**——否则
+    副标签会命中主标签的映射，又变回「绑一个两个都动」。
+    可绑定范围 `PAGE_TAG_SEL = a[href*="/tags/"], li a[href*="pixiv.help"]`：后者覆盖「AI生成」这类
+    href 指向说明文章、没有 /tags/ 的特殊标签（母本 other 已有 `AI生成→AI作图`）；不依赖 gtm class。
     请求走 `POST /api/master-tag` 的 `op=map-add`（绑定）/ `map-remove`（解绑），直接改母本 tagMap；
     离线先本地改 `master.tagMap` 并以 `kind:'master'` 入同一队列，重连 flush 排在 job 之前（master → job）。
-    **点已绑定标签 = 解绑**（按该标签自身 cat，不是目标的 cat），底栏只报规范名（不带类别前缀）。
+    **点已绑定标签 = 解绑**（按该标签自身 cat，不是目标的 cat；删的是 `mapped.key` 实际命中键），底栏只报规范名（不带类别前缀）。
     绑定模式下换作品页：不清 `mapMode`/`mapTarget`，`autoMatch()` 在新 DOM 重画高亮并恢复底栏提示；
     `render()` 重建工具栏后要恢复绑定按钮 `.on` 与目标黄圈。Esc 或再点按钮退出。
     **绿圈常驻**：`refreshMappedPageTags()` 在母本就绪/绑定后刷新，退出绑定模式只撤
