@@ -8,22 +8,23 @@
 |---|---|
 | 加/改接口、鉴权、状态码 | `server.py`（`Handler._dispatch`） |
 | 改文件名复核规则（白名单/appends/扩展名） | `gateway/naming.py`（规则须与 `PixivManager/parser/FileNameParser` 同语义） |
-| 母本字段变化 / inbox 叠加方式 | `gateway/master.py` + `gateway/inbox.py` |
-| 面板增删/改名 tag、丢弃记录 | `gateway/master_edit.py`（`POST /api/master-tag`） |
+| 母本字段变化 / 映射叠加 | `gateway/master.py`（`Master` 校验视图）；`gateway/inbox.py` 仅留历史迁移用，已停用写入 |
+| 面板增删/改名 tag、tagMap 映射增删、丢弃记录 | `gateway/master_edit.py`（`POST /api/master-tag`，op=`add/remove/rename/map-add/map-remove`） |
 | pixiv 接口变化（原图 URL/动图帧） | `gateway/pixiv.py` |
 | aria2 参数、RPC | `gateway/aria2.py` |
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态，结果写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）看映射行为，结果写进 title） |
 
 ## 硬约束
 
 1. **母本写入口只有两个**：`PixivDownloaderScript/tag_sync.py` 与 `gateway/master_edit.py`（面板经
    `POST /api/master-tag`）。`pixiv_aliases.json` 仍只由 tag_sync 写。删/改名的旧标签记入
-   `state/discarded.json`（与母本同构的局部 JSON，无时间戳、不表达 rename；add 同名时按记录恢复计数并清掉该条）；
-   缺失/空/格式错都重建，格式错另存 `.bad` 交人工合并。删除作品/角色时母本 `membership` 保留，
+   `state/discarded.json`（与母本同构的局部 JSON，无时间戳、不表达 rename；add 同名时按记录恢复计数并清掉该条）。
+   tagMap 映射同理：覆盖/删除的旧映射记入 `discarded.json` 的 `tagMap[cat]`（pixivTag→规范名），
+   map-add 同名或恢复时清掉丢弃项。缺失/空/格式错都重建，格式错另存 `.bad` 交人工合并。删除作品/角色时母本 `membership` 保留，
    在 `master.retained` 标记；`tag_sync.py` 的 `check_master` / `propagate_deletions` 已跳过 retained 的孤儿清理，
    `apply` 时这些 membership 映射会保留。
 2. **文件名入库前必须复核**（`naming.validate`），不允许「客户端给什么名就落什么名」。
@@ -53,19 +54,20 @@
 7. **`filename` 是多页模板**：只给第 0 页名的完整规范名，其余页由 `naming.page_variant` 替换 `_pN`；
    没有 `_pN` 的多页提交会被拒（`NAME_NO_PAGE_TOKEN`）。
 8. **兜底原名**必须保持 `<id>_p<N>.<ext>` 单段形态：按位置解析下多一段就会被当成作者名。
-9. **inbox 冲突**：同一 `pixivTag` 已映射到别的标准名 → 409 `MAPPING_CONFLICT`（带 current），不静默覆盖；
-   `standardTag` 必须在母本白名单里，否则 422（防止造孤儿）；同一 `pixivTag` 已有**别的**待合并项
-   时 409 `PENDING_CONFLICT`（两条冲突映射同时待合并，合并时谁赢说不清）。
-   面板「绑定网页标签」走 `overwrite:true` 显式跳过这两项冲突检查（后写覆盖，符合 `overlay_inbox` 语义）；
-   白名单校验仍在，且**不写变更 JSON**（用户明确不要审计记录）。
-   **同名映射（`pixivTag == standardTag`）允许写**：面板 `autoSelect` 只认 `tagMap` 条目，白名单里的名字
-   没有映射就不会被自动选中；`椎名立希→椎名立希` 这类 identity 映射是自动选中必需的，overlay 与 tag_sync
-   合并都幂等，别再加回 `IDENTITY_MAP` 拒绝。不在白名单的同名映射仍 422 `UNKNOWN_STANDARD_TAG`。
-   **`/api/master` 的 ETag 用 `inbox.view_version(母本sha1, pending)`**：绑定只写 inbox 不改母本，
-   版本必须把 inbox 计进去，否则面板带旧 `If-None-Match` 收到 304、永远拉不到 overlay 的新映射（刷新即丢）；
-   `X-Master-Version` 头也返回这个复合版本（面板拿它当下次 If-None-Match）。写进 inbox 记录的
-   `masterVersion` 仍是母本 sha1，两者用途不同别混。`bindPageTag` 成功/离线入队后调 `Store.persistMaster()`
-   把本地改过的母本写回 GM 缓存 `pgw_master`，离线刷新也不丢。
+9. **映射直接写母本，不走 inbox**：`master[cat].options` 才是规范名白名单（文件名复核用 `Master.all_tags`），
+   `tagMap[cat]` 是「pixivTag→规范名」映射产物（罗马音/日文/中文命中规范名），两者别混。
+   面板绑定/解绑走 `POST /api/master-tag` 的 `op=map-add` / `map-remove`，经 `master_edit.edit` 直接改
+   `master.tagMap[cat]`。**`/api/naming` 与 `knowledge_inbox.jsonl` 已停用**：旧队列项由 `Queue.flush`
+   转成 map-add；server 启动时 `master_edit.migrate_inbox()` 把历史 pending 映射并入 tagMap 并标 mergedAt。
+   `map-add` 的 `standardTag` 必须在 `options` 白名单里（否则 `ValueError`→422），同名映射
+   （`椎名立希→椎名立希`）允许且是自动选中必需的；覆盖旧映射时旧值记入 `discarded.json` 的
+   `tagMap[cat]`（与母本同构、无时间戳），`map-remove` 同样记旧值，`map-add` 恢复时把丢弃项清掉。
+   **不再有 `IDENTITY_MAP` / `MAPPING_CONFLICT` / `PENDING_CONFLICT`**（那是 inbox 时代的规则）。
+   `/api/master` 的 ETag 回到母本 sha1：写 tagMap 会改母本 mtime→version 变化，面板带旧 If-None-Match
+   得 200 拉到新映射。`bindPageTag` 成功/离线入队后 `Store.persistMaster()` 把母本写回 GM 缓存 `pgw_master`。
+   **绑定模式**：换作品页不清 `mapMode`/`mapTarget`，`autoMatch` 在新 DOM 上重画高亮并恢复底栏提示；
+   先点规范名定目标是硬前提，点**已绑定**标签走解绑（按该标签自身 cat，非目标 cat），底栏只报规范名；
+   `render()` 重建工具栏后要恢复绑定按钮 `.on` 与黄圈目标。绿圈**常驻**（退出绑定模式不撤）。
 10. **库存 asOf** 取索引文件 mtime，ledger 更新不进 asOf（看 `generatedAt`）。`index_paths` 接受 str/list，
     目录自动展开 `index_*.json`（跳过 test*），文件直接用；改这里别忘了 `_expand_index_paths`。
 11. **库存不要加磁盘校验**：`/api/storage` 只读台账 + 索引，删了图仍然显示已下载。曾经做过「提交时校验文件在不在、
@@ -116,21 +118,23 @@
     网络失败留队。每任务带 `clientId`，服务端 `JobStore.submit` 按它幂等去重（在文件名复核之前，
     重发不因改名被拒），返回 `dupe` 标志。
 24. **master 编辑也排队**：`commitAdd`/`commitTagRename`/`commitTagRemove` 遇 `status===0` 时本地先乐观更新
-    （`Naming.add/rename/remove`），再把 `{op,category,tag,newTag}` 以 `kind:'master'` 入同一 `pgw_queue`。
+    （`Naming.add/rename/remove`），再把 `{op,category,tag,newTag}` 以 `kind:'master'` 入同一 `pgw_queue`；
+    绑定/解绑映射同理入 `kind:'master'`，带 `op=map-add/map-remove` 与 `pixivTag/standardTag`。
     `Queue.flush()` **先冲 master 再冲 job**：离线新增的 tag 若还不在服务端母本，job 会被 UNKNOWN_TAG 拒。
     master 成功(200)/确定性拒绝(400/422)都出队（重复删除类错误不该卡死队列），网络失败留队且本轮不再发 job；
     有成功则用短超时 `loadMaster(true, 3000)` 刷新母本，重绘由调用方在 flush 的 `.then` 里做。
-25. **网页标签绑定**：预览工具栏「绑定」按钮进入映射模式；先点面板规范名 chip 定 `standardTag`，再点网页标签
-    完成绑定。`pixivTag` 键**取 `<a href="/tags/...">` 解码后的日文原名**，不取显示文本——Pixiv 的「原创」等
+25. **网页标签绑定**：预览工具栏「绑定」按钮进入映射模式；**先点面板规范名定目标（硬前提）**，再点网页标签。
+    `pixivTag` 键**取 `<a href="/tags/...">` 解码后的日文原名**，不取显示文本——Pixiv 的「原创」等
     加粗/翻译标签结构里没有 `gtm-new-work-tag-event-click`，按 class 找会漏；翻译标签也按 href 归到同一原名。
-    请求走 `POST /api/naming`，带 `category/pixivTag/standardTag/overwrite:true`；离线时本地先写 `master.tagMap`
-    并以 `kind:'naming'` 入同一队列，重连 flush 时排在 job 之前（顺序：master → naming → job）。Esc 或再点
-    按钮退出，不做变更审计 JSON。
-    **已映射标签的绿圈是常驻状态**：`refreshMappedPageTags()` 在母本就绪/绑定后刷新，退出绑定模式只撤
-    「可绑定」虚线框（`pgw-tag-mappable`），不撤绿圈（`pgw-tag-mapped`）；样式用 `html body a.pgw-tag-*`
-    提高权重并加 `box-shadow`，避免 Pixiv 自身 `a{outline:none}` 盖掉。
-    `API.request` 的 onload 必须解析 `data.error` 成 `code：message`——否则 422 只剩「HTTP 422」，
-    看不出是 `CATEGORY_MISMATCH` / `IDENTITY_MAP` / `UNKNOWN_STANDARD_TAG` 哪支（真实服务已验证这三支）。
+    请求走 `POST /api/master-tag` 的 `op=map-add`（绑定）/ `map-remove`（解绑），直接改母本 tagMap；
+    离线先本地改 `master.tagMap` 并以 `kind:'master'` 入同一队列，重连 flush 排在 job 之前（master → job）。
+    **点已绑定标签 = 解绑**（按该标签自身 cat，不是目标的 cat），底栏只报规范名（不带类别前缀）。
+    绑定模式下换作品页：不清 `mapMode`/`mapTarget`，`autoMatch()` 在新 DOM 重画高亮并恢复底栏提示；
+    `render()` 重建工具栏后要恢复绑定按钮 `.on` 与目标黄圈。Esc 或再点按钮退出。
+    **绿圈常驻**：`refreshMappedPageTags()` 在母本就绪/绑定后刷新，退出绑定模式只撤
+    「可绑定」虚线框（`pgw-tag-mappable`→`pgw-tag-mappable`），不撤绿圈（`pgw-tag-mapped`）；样式用
+    `html body a.pgw-tag-*` 提高权重并加 `box-shadow`，避免 Pixiv 自身 `a{outline:none}` 盖掉。
+    `API.request` 的 onload 必须解析 `data.error` 成 `code：message`——否则 422 只剩「HTTP 422」。
 
 ## 提交纪律
 

@@ -89,78 +89,92 @@ class JobDupeTest(unittest.TestCase):
             self.assertEqual(len(store.jobs), 1)
 
 
-class InboxIdentityTest(unittest.TestCase):
-    """同名映射要能写：名字已在白名单、但 tagMap 没有它时，作品页无法自动选中。"""
+class MasterMapTest(unittest.TestCase):
+    """映射直接写母本 tagMap；删除/覆盖的旧映射按 master 格式记入 discarded.tagMap。"""
 
-    def test_identity_mapping_accepted(self):
+    def setUp(self):
+        import shutil
         import tempfile
         from pathlib import Path
 
-        from gateway import inbox
+        from gateway import master_edit
 
-        cat = "characters"
-        names = list(((MASTER.data.get(cat) or {}).get("options") or {}).keys())
-        self.assertGreaterEqual(len(names), 1)
-        name = names[0]
-        with tempfile.TemporaryDirectory() as d:
-            state = Path(d)
-            out = inbox.add(state, MASTER, "v1", name, name, cat)
-            self.assertTrue(out["accepted"])
-            view = master.overlay_inbox(MASTER.data, inbox.load(state))
-            self.assertEqual(view["tagMap"][cat][name], name)
+        self.me = master_edit
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self.tmp.name) / "state"
+        self.state.mkdir()
+        self.master_path = Path(self.tmp.name) / "master.json"
+        shutil.copy(CFG.master_path, self.master_path)
+        self.cat = "characters"
+        self.names = list((MASTER.data[self.cat]["options"]).keys())
 
-    def test_identity_still_checks_whitelist(self):
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _add(self, pixiv, std):
+        return self.me.edit(self.state, self.master_path, {
+            "op": "map-add", "category": self.cat, "pixivTag": pixiv, "standardTag": std,
+        })
+
+    def _remove(self, pixiv):
+        return self.me.edit(self.state, self.master_path, {
+            "op": "map-remove", "category": self.cat, "pixivTag": pixiv,
+        })
+
+    def _table(self):
+        return master.current(self.master_path)[1]["tagMap"][self.cat]
+
+    def _discard_map(self):
+        import json
+
+        return json.loads((self.state / "discarded.json").read_text(encoding="utf-8"))["tagMap"][self.cat]
+
+    def test_identity_allowed_whitelist_enforced(self):
+        name = self.names[0]
+        self.assertTrue(self._add("identity_test", name)["ok"])
+        self.assertEqual(self._table()["identity_test"], name)  # 同名映射允许
+        with self.assertRaises(ValueError):
+            self._add("bad", "__not_in_whitelist__")
+
+    def test_overwrite_remove_restore(self):
+        a, b = self.names[0], self.names[1]
+        self._add("__pgtag__", a)
+        self._add("__pgtag__", b)  # 覆盖：旧值进 discarded
+        self.assertEqual(self._discard_map()["__pgtag__"], a)
+        self.assertEqual(self._table()["__pgtag__"], b)
+        self._remove("__pgtag__")  # 删除：现值进 discarded
+        self.assertEqual(self._discard_map()["__pgtag__"], b)
+        self.assertNotIn("__pgtag__", self._table())
+        self._add("__pgtag__", b)  # 恢复：discarded 清掉
+        self.assertNotIn("__pgtag__", self._discard_map())
+
+
+class InboxMigrationTest(unittest.TestCase):
+    """历史 inbox 的映射要一次性并入母本 tagMap，避免旧绑定丢失。"""
+
+    def test_migrate_pending_adds(self):
+        import json
+        import shutil
         import tempfile
         from pathlib import Path
 
-        from gateway import inbox
+        from gateway import inbox, master_edit
 
-        fake = "__not_in_whitelist__"
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(inbox.InboxError) as ctx:
-                inbox.add(Path(d), MASTER, "v1", fake, fake, "characters")
-            self.assertEqual(ctx.exception.code, "UNKNOWN_STANDARD_TAG")
-
-
-class InboxViewVersionTest(unittest.TestCase):
-    """ETag 必须纳入 inbox：绑定写 inbox 不改母本，版本也要变，否则面板 304 拉不到新映射。"""
-
-    def test_version_changes_with_pending(self):
-        from gateway import inbox
-
-        self.assertEqual(inbox.view_version("base", []), "base")
-        a = [{"id": 1, "op": "add", "pixivTag": "x", "standardTag": "X", "category": "other"}]
-        b = [{"id": 2, "op": "add", "pixivTag": "y", "standardTag": "Y", "category": "other"}]
-        v1 = inbox.view_version("base", a)
-        self.assertNotEqual(v1, "base")
-        self.assertEqual(v1, inbox.view_version("base", a))  # 同内容稳定
-        self.assertNotEqual(v1, inbox.view_version("base", a + b))  # 新增映射要变
-
-
-class InboxOverwriteTest(unittest.TestCase):
-    """面板「绑定」覆盖已有映射：append-only inbox 靠后写覆盖，overlay 里应看到新目标。"""
-
-    def test_overwrite_existing_mapping(self):
-        import tempfile
-        from pathlib import Path
-
-        from gateway import inbox
-
-        cat = "other"
-        names = list(((MASTER.data.get(cat) or {}).get("options") or {}).keys())
-        self.assertGreaterEqual(len(names), 2)
-        key = "__selftest_page_tag__"
-        with tempfile.TemporaryDirectory() as d:
-            state = Path(d)
-            first = inbox.add(state, MASTER, "v1", key, names[0], cat)
-            self.assertTrue(first["accepted"])
-            with self.assertRaises(inbox.InboxError) as ctx:
-                inbox.add(state, MASTER, "v1", key, names[1], cat)
-            self.assertEqual(ctx.exception.status, 409)
-            forced = inbox.add(state, MASTER, "v1", key, names[1], cat, overwrite=True)
-            self.assertTrue(forced["accepted"])
-            view = master.overlay_inbox(MASTER.data, inbox.load(state))
-            self.assertEqual(view["tagMap"][cat][key], names[1])
+            state = Path(d) / "state"
+            state.mkdir()
+            mp = Path(d) / "master.json"
+            shutil.copy(CFG.master_path, mp)
+            std = list(MASTER.data["characters"]["options"].keys())[0]
+            rec = {"id": 1, "op": "add", "pixivTag": "__migrate_key__",
+                   "standardTag": std, "category": "characters",
+                   "workId": "", "masterVersion": "v1", "mergedAt": None}
+            (state / "knowledge_inbox.jsonl").write_text(
+                json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
+            out = master_edit.migrate_inbox(state, mp)
+            self.assertEqual(out["migrated"], 1)
+            self.assertEqual(master.current(mp)[1]["tagMap"]["characters"]["__migrate_key__"], std)
+            self.assertEqual(len(inbox.pending(state)), 0)
 
 
 if __name__ == "__main__":

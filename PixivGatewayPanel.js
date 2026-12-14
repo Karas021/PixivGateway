@@ -317,10 +317,15 @@
             let masterChanged = false;
             let masterFail = false;
 
-            for (const item of list.filter(x => x.kind === 'master')) {
-                const res = await API.post('/api/master-tag', {
-                    op: item.op, category: item.category, tag: item.tag, newTag: item.newTag,
-                });
+            // 绑定/解绑也走 master-tag（op=map-add/map-remove），与规范名编辑同队同序。
+            // 旧队列里残留的 kind:'naming' 项转成 map-add，避免卡在已停用的 /api/naming。
+            for (const item of list.filter(x => x.kind === 'master' || x.kind === 'naming')) {
+                const payload = {
+                    op: item.op === 'add' && item.pixivTag ? 'map-add' : item.op,
+                    category: item.category, tag: item.tag, newTag: item.newTag,
+                    pixivTag: item.pixivTag, standardTag: item.standardTag,
+                };
+                const res = await API.post('/api/master-tag', payload);
                 if ((res.ok && res.data && res.data.ok) || res.status === 400 || res.status === 422) {
                     list.splice(list.indexOf(item), 1);
                     sent++;
@@ -337,31 +342,6 @@
             }
             if (masterChanged) {
                 // 服务端母本已变：刷新缓存（短超时），重绘交给调用方，避免此处提前引用 panel
-                try { await Store.loadMaster(true, STARTUP_MASTER_TIMEOUT); } catch (e) { /* 不影响冲刷 */ }
-            }
-
-            // 映射也要先于 job 冲刷：还没写进收件箱时，job 的文件名复核用不上新映射
-            let namingChanged = false;
-            let namingFail = false;
-            for (const item of list.filter(x => x.kind === 'naming')) {
-                const payload = Object.assign({}, item);
-                delete payload.kind;
-                delete payload.clientId;
-                const res = await API.post('/api/naming', payload);
-                if ((res.ok && res.data && res.data.ok) || res.status === 400 || res.status === 422) {
-                    list.splice(list.indexOf(item), 1);
-                    sent++;
-                    if (res.ok && res.data && res.data.ok) namingChanged = true;
-                } else {
-                    namingFail = true;
-                    break;
-                }
-            }
-            if (namingFail) {
-                this.save();
-                return sent;
-            }
-            if (namingChanged) {
                 try { await Store.loadMaster(true, STARTUP_MASTER_TIMEOUT); } catch (e) { /* 不影响冲刷 */ }
             }
 
@@ -1108,7 +1088,17 @@
             const firstWork = Naming.order.find(x => x.cat === 'works');
             if (firstWork) Naming.setActiveWork(firstWork.tag);
             // 自动匹配结果直接体现在预览与选中状态里，status 行只留即时反馈（提交/复核/任务终态等）
-            this.setStatus('', '');
+            // 绑定模式下换作品页：保持 mapMode/mapTarget，新 DOM 的网页标签要重画高亮，
+            // 底栏恢复绑定提示（不要被 autoMatch 的空状态抹掉）。
+            if (this.mapMode) {
+                this.highlightPageTags();
+                this.applyMapTargetHighlight();
+                this.setStatus(this.mapTarget
+                    ? '目标：' + this.mapTarget.tag + '　——点已绑定标签解绑，点其他标签绑定到该规范名（Esc 退出）'
+                    : '绑定模式：点面板规范名定目标 → 点网页标签绑定（Esc 退出）', 'warn');
+            } else {
+                this.setStatus('', '');
+            }
             this.render();
             markDownloaded();
         }
@@ -1185,7 +1175,10 @@
             if (b) b.classList.toggle('on', this.mapMode);
             if (this.mapMode) {
                 this.highlightPageTags();
-                this.setStatus('绑定模式：点面板规范名定目标 → 点网页标签绑定（Esc 退出）', 'warn');
+                // 已有目标时保留（换作品页不清目标），提示只报规范名
+                this.setStatus(this.mapTarget
+                    ? '目标：' + this.mapTarget.tag + '　——点已绑定标签解绑，点其他标签绑定到该规范名（Esc 退出）'
+                    : '绑定模式：点面板规范名定目标 → 点网页标签绑定（Esc 退出）', 'warn');
             } else {
                 this.clearPageTagHighlight();
                 this.setStatus('', '');
@@ -1195,7 +1188,8 @@
 
         armMapTarget(cat, tag) {
             this.mapTarget = { cat, tag };
-            this.setStatus('目标：' + (CAT_LABEL[cat] || cat) + '「' + tag + '」——点网页上的标签绑定', 'warn');
+            // 底栏只报规范名：用户要的是「当前为哪个规范名绑定」，类别前缀是噪音
+            this.setStatus('目标：' + tag + '　——点已绑定标签解绑，点其他标签绑定到该规范名（Esc 退出）', 'warn');
         }
 
         applyMapTargetHighlight() {
@@ -1281,6 +1275,7 @@
         }
 
         async bindPageTag(link) {
+            // 硬前提（用户确认）：先点面板规范名定目标，再点网页标签。
             if (!this.mapTarget) {
                 this.setStatus('请先点面板里的规范名作为目标', 'warn');
                 return;
@@ -1288,32 +1283,73 @@
             const { key, text } = this.pageTagInfo(link);
             if (!key) return;
             const { cat, tag } = this.mapTarget;
-            const payload = {
-                op: 'add', pixivTag: key, standardTag: tag, category: cat,
-                workId: (this.meta && this.meta.workId) || '', overwrite: true,
-            };
-            // 本地先覆盖：同一网页标签在别的分类的旧记录一并清掉（与后端 append 覆盖同语义）
+            // 点已绑定的标签 = 解绑：按该标签自身的分类删（不是目标的分类）。
+            // 目标此时只作为「先选规范名」的前提，不参与解绑内容。
+            const mapped = this.findMappedTarget(link);
+            const unbind = !!mapped;
+            const opCat = unbind ? mapped.cat : cat;
+            const payload = unbind
+                ? { op: 'map-remove', category: opCat, pixivTag: key }
+                : { op: 'map-add', category: cat, pixivTag: key, standardTag: tag };
+
+            // 本地先改 tagMap（与后端同语义），失败分支再回滚
             const master = Store.master;
+            let undo = null;
             if (master) {
                 const map = master.tagMap || (master.tagMap = {});
-                CATS.forEach(c => { if (c !== cat && map[c] && key in map[c]) delete map[c][key]; });
-                (map[cat] || (map[cat] = {}))[key] = tag;
+                if (unbind) {
+                    undo = { cat: opCat, key, prev: map[opCat] ? map[opCat][key] : undefined };
+                    if (map[opCat]) delete map[opCat][key];
+                } else {
+                    undo = { cat, key, prev: map[cat] ? map[cat][key] : undefined,
+                             others: [] };
+                    CATS.forEach(c => {
+                        if (c !== cat && map[c] && key in map[c]) {
+                            undo.others.push({ cat: c, key, value: map[c][key] });
+                            delete map[c][key];
+                        }
+                    });
+                    (map[cat] || (map[cat] = {}))[key] = tag;
+                }
             }
-            const res = await API.post('/api/naming', payload);
-            const label = (CAT_LABEL[cat] || cat) + '「' + tag + '」';
+            const label = tag;  // 底栏只报规范名
+            const res = await API.post('/api/master-tag', payload);
             if (res.ok && res.data && res.data.ok) {
                 Store.persistMaster();
-                link.classList.add('pgw-tag-mappable', 'pgw-tag-mapped');
-                link.dataset.pgwTitle = link.title || '';
-                link.title = '已绑定到' + label;
-                this.setStatus('已绑定：' + (text || key) + ' → ' + label, 'ok');
+                if (unbind) {
+                    link.classList.remove('pgw-tag-mapped');
+                    if (Object.prototype.hasOwnProperty.call(link.dataset, 'pgwTitle')) {
+                        link.title = link.dataset.pgwTitle;
+                        delete link.dataset.pgwTitle;
+                    }
+                    this.setStatus('已解除：' + (text || key) + '（原绑定到 ' + mapped.tag + '）', 'ok');
+                } else {
+                    link.classList.add('pgw-tag-mappable', 'pgw-tag-mapped');
+                    link.dataset.pgwTitle = link.title || '';
+                    link.title = '已绑定到' + label;
+                    this.setStatus('已绑定：' + (text || key) + ' → ' + label, 'ok');
+                }
             } else if (res.status === 0) {
-                Queue.enqueue(payload, 'naming');
+                Queue.enqueue(payload, 'master');
                 Store.persistMaster();
-                this.setStatus('网关未连接，已本地绑定并待发送（' + Queue.count() + ' 条）：'
-                    + (text || key) + ' → ' + label, 'warn');
+                this.setStatus('网关未连接，已本地' + (unbind ? '解除' : '绑定') + '并待发送（'
+                    + Queue.count() + ' 条）：' + (text || key) + (unbind ? '' : ' → ' + label), 'warn');
             } else {
-                this.setStatus('绑定失败：' + (res.error || ('HTTP ' + res.status)), 'bad');
+                // 确定性拒绝：回滚本地改动，别让绿圈显示一个服务端不认的映射
+                if (master && undo) {
+                    const map = master.tagMap || (master.tagMap = {});
+                    if (undo.prev === undefined) {
+                        if (map[undo.cat]) delete map[undo.cat][undo.key];
+                    } else {
+                        (map[undo.cat] || (map[undo.cat] = {}))[undo.key] = undo.prev;
+                    }
+                    (undo.others || []).forEach(x => {
+                        (map[x.cat] || (map[x.cat] = {}))[x.key] = x.value;
+                    });
+                    Store.persistMaster();
+                }
+                this.setStatus((unbind ? '解除失败' : '绑定失败') + '：'
+                    + (res.error || ('HTTP ' + res.status)), 'bad');
             }
             this.render();
             this.applyMapTargetHighlight();
@@ -1595,6 +1631,11 @@
             this.renderRows();
             this.renderCheck();
             this.renderPages();
+            // 工具栏每次 render 都重建 DOM：绑定态与黄圈目标要跟状态恢复，
+            // 否则绑定过程中一次 render 就让按钮看着像退出了（mapMode 其实还在）。
+            const b = $('[data-act=bind]', this.root);
+            if (b) b.classList.toggle('on', !!this.mapMode);
+            if (this.mapMode) this.applyMapTargetHighlight();
         }
 
         renderHead() {

@@ -16,7 +16,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from gateway import config, inbox, master, master_edit, storage, util
+from gateway import config, master, master_edit, storage, util
 from gateway.aria2 import Aria2, Aria2Error
 from gateway.jobs import JobStore
 
@@ -142,19 +142,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 接口 ----------
     def _master(self):
+        # 映射直接写母本 tagMap（master-tag / map-add|remove），不再经 inbox overlay：
+        # 母本文件 mtime 变化会让 version 变化，ETag 用母本 sha1 即可反映映射更新。
         version, data, _ = master.current(CFG.master_path)
-        pending = inbox.pending(CFG.state_dir)
-        view_version = inbox.view_version(version, pending)
-        if (self.headers.get("If-None-Match") or "").strip('"') == view_version:
+        if (self.headers.get("If-None-Match") or "").strip('"') == version:
             self.send_response(304)
-            self.send_header("ETag", f'"{view_version}"')
+            self.send_header("ETag", f'"{version}"')
             self.end_headers()
             return
-        view = master.overlay_inbox(data, pending)
-        _send(self, 200, view, {
-            "ETag": f'"{view_version}"',
-            "X-Master-Version": view_version,
-            "X-Inbox-Pending": str(len(pending)),
+        _send(self, 200, data, {
+            "ETag": f'"{version}"',
+            "X-Master-Version": version,
             "Cache-Control": "no-cache",
         })
 
@@ -180,27 +178,12 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _naming(self):
-        payload = self._body()
-        op = util.s(payload.get("op")) or "add"
-        if op != "add":
-            raise ValueError("目前只支持 op=add（删除/改名请手工在母本处理）")
-        version, _, master_view = master.current(CFG.master_path)
-        try:
-            out = inbox.add(
-                CFG.state_dir,
-                master_view,
-                version,
-                util.s(payload.get("pixivTag")),
-                util.s(payload.get("standardTag")),
-                util.s(payload.get("category")),
-                util.s(payload.get("workId")),
-                bool(payload.get("overwrite")),
-            )
-        except inbox.InboxError as e:
-            body = {"ok": False, "error": {"code": e.code, "message": e.message}}
-            body["error"].update(e.extra)
-            return _send(self, e.status, body)
-        _send(self, 200, {"ok": True, **out})
+        # 已停用：映射改为直接写母本 tagMap，走 POST /api/master-tag 的
+        # op=map-add / map-remove。旧面板/旧队列项会收到明确提示而不是静默失败。
+        _send(self, 410, {"ok": False, "error": {
+            "code": "NAMING_DEPRECATED",
+            "message": "映射写入已改为 /api/master-tag（op=map-add/map-remove），直接落母本 tagMap",
+        }})
 
     def _master_tag(self):
         payload = self._body()
@@ -279,13 +262,21 @@ def main():
     util.log(f"母本：{CFG.master_path}")
     util.log(f"图库：{ {k: str(v) for k, v in CFG.libraries.items()} }")
     util.log(f"旧索引：{', '.join(str(p) for p in CFG.index_paths) or '（无）'}")
+    try:
+        migrated = master_edit.migrate_inbox(CFG.state_dir, CFG.master_path)
+        if migrated.get("migrated") or migrated.get("warning"):
+            util.log(f"收件箱映射迁移：并入 {migrated.get('migrated', 0)}、跳过 "
+                     f"{migrated.get('skipped', 0)}"
+                     + (f"；{migrated['warning']}" if migrated.get("warning") else ""))
+    except Exception as e:  # noqa: BLE001 迁移失败不挡启动
+        util.log(f"收件箱映射迁移失败（不影响启动）：{type(e).__name__}: {e}")
     util.log("接口：")
-    for line in ("GET  /api/master        母本 + 未合并映射",
+    for line in ("GET  /api/master        母本（映射已直接落 tagMap）",
                  "POST /api/jobs          提交下载（workId + 规范文件名）",
                  "GET  /api/jobs/{id}     任务状态",
                  "GET  /api/jobs          最近任务",
-                 "POST /api/naming        写入映射收件箱（仅 add）",
-                 "POST /api/master-tag   增删/改名母本 tag（删除项记入 discarded.json）",
+                 "POST /api/master-tag   增删/改名母本 tag、tagMap 映射（删除项记入 discarded.json）",
+                 "POST /api/naming       [已停用] 映射改走 master-tag 的 map-add/map-remove",
                  "GET  /api/storage       库存（ledger + 旧索引）",
                  "GET  /api/health        存活探针"):
         util.log("  " + line)

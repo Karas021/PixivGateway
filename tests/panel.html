@@ -89,8 +89,11 @@
     appends: { 'Mygo': ['BangDream'] },
   };
 
-  // #mapped=1：母本预置「オリジナル→原创」，验证已映射网页标签的常驻绿圈
-  if (location.hash.includes('mapped=1')) MASTER.tagMap.other['オリジナル'] = '原创';
+  // #mapped / #unmap：母本预置「オリジナル→原创」，验证常驻绿圈 / 点击解绑
+  if (location.hash.includes('mapped=1') || location.hash.includes('unmap=1')
+      || location.hash.includes('bindwork=1')) {
+    MASTER.tagMap.other['オリジナル'] = '原创';
+  }
   window.__gmStore = {};
   window.__pgwLastPayload = null;
   window.__pgwMasterTimeout = null;
@@ -146,9 +149,22 @@
       const cat = p.category, tag = p.tag, op = p.op || 'add';
       window.__pgwMasterApplied = window.__pgwMasterApplied || [];
       window.__pgwMasterApplied.push(p);
+      // #bind422=1：模拟后端白名单不符，验证面板能显示具体错误码而非只有 HTTP 422
+      if (location.hash.includes('bind422=1') && op === 'map-add') {
+        return reply(422, { ok: false, error: {
+          code: 'UNKNOWN_STANDARD_TAG', message: '规范名「原创」不在 characters.options 白名单里',
+        } });
+      }
       const opts = ((MASTER[cat] || {}).options || {});
       let count = 1;
-      if (op === 'add') {
+      if (op === 'map-add') {
+        MASTER.tagMap[cat] = MASTER.tagMap[cat] || {};
+        MASTER.tagMap[cat][p.pixivTag] = p.standardTag;
+        count = Object.keys(MASTER.tagMap[cat]).length;
+      } else if (op === 'map-remove') {
+        if (MASTER.tagMap[cat]) delete MASTER.tagMap[cat][p.pixivTag];
+        count = Object.keys(MASTER.tagMap[cat] || {}).length;
+      } else if (op === 'add') {
         count = 1; opts[tag] = count;
       } else if (op === 'remove') {
         count = opts[tag] == null ? 0 : opts[tag]; delete opts[tag];
@@ -164,27 +180,12 @@
       return reply(200, { ok: true, op, category: cat, tag, newTag: p.newTag || null, count });
     }
     if (opt.url.includes('/api/naming')) {
-      const p = JSON.parse(opt.data || '{}');
+      // 已停用：面板不应再打这个端点；若打到就回 410 便于测试里发现回归
       window.__pgwNamingPosts = window.__pgwNamingPosts || [];
-      window.__pgwNamingPosts.push(p);
-      // 离线：映射请求也要能入队
-      if (window.__pgwOnline === false) {
-        setTimeout(() => opt.onerror && opt.onerror(), 30);
-        return;
-      }
-      // #bind422=1：模拟后端分类不符，验证面板能显示具体错误码而非只有 HTTP 422
-      if (location.hash.includes('bind422=1')) {
-        return reply(422, { ok: false, error: {
-          code: 'CATEGORY_MISMATCH', message: '「原创」不在 characters 分类下',
-          actualCategories: ['other'],
-        } });
-      }
-      window.__pgwNamingApplied = window.__pgwNamingApplied || [];
-      window.__pgwNamingApplied.push(p);
-      // 模拟后端 append 覆盖：overlay_inbox 按记录顺序覆盖同一键
-      MASTER.tagMap[p.category] = MASTER.tagMap[p.category] || {};
-      MASTER.tagMap[p.category][p.pixivTag] = p.standardTag;
-      return reply(200, { ok: true, accepted: true, duplicate: false, pending: 1 });
+      window.__pgwNamingPosts.push(JSON.parse(opt.data || '{}'));
+      return reply(410, { ok: false, error: {
+        code: 'NAMING_DEPRECATED', message: '映射改走 /api/master-tag',
+      } });
     }
     if (opt.url.includes('/api/master')) {
       window.__pgwMasterTimeout = opt.timeout;
@@ -196,15 +197,12 @@
         // 模拟移动端 GM：连接失败但既不 onload 也不 onerror/ontimeout（回调永远不来）。
         return;
       }
-      // 默认 ver 只跟母本结构走；#bindrefresh=1 时把 tagMap 也算进签名，
-      // 模拟后端 inbox.view_version：绑定写映射后版本变化，刷新应拿到 200 而非 304。
+      // 映射直接写母本，真实服务里母本 sha1 会随之变化；桩把 tagMap 算进签名模拟这一点。
       const mapSig = Object.keys(MASTER.tagMap).map(c => c + ':' + JSON.stringify(MASTER.tagMap[c])).join('|');
-      const ver = location.hash.includes('bindrefresh=1')
-        ? 'test' + Object.keys(MASTER.works.options).length + '-' + mapSig.length + '-' + mapSig
-        : 'test' + Object.keys(MASTER.works.options).length;
+      const ver = 'test' + Object.keys(MASTER.works.options).length + '-' + mapSig.length + '-' + mapSig;
       const inm = (opt.headers && (opt.headers['If-None-Match'] || opt.headers['if-none-match'])) || '';
       if (inm && inm.replace(/^"|"$/g, '') === ver) return reply(304, null);
-      return reply(200, MASTER, 'X-Master-Version: ' + ver + '\r\nX-Inbox-Pending: 2\r\n');
+      return reply(200, MASTER, 'X-Master-Version: ' + ver + '\r\n');
     }
     if (opt.url.includes('/api/storage')) {
       if (window.__pgwOnline === false || location.hash.includes('cached=1')
@@ -581,11 +579,11 @@
           : document.querySelector('a[href*="%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB"]');
         if (link) link.click();
         setTimeout(() => {
-          const p = (window.__pgwNamingPosts || [])[0] || {};
+          const p = (window.__pgwMasterPosts || []).find(x => x.op === 'map-add') || {};
           document.title = (translate ? 'BINDTRANSLATE' : 'BIND')
             + ' status=' + document.querySelector('[data-role=status]').textContent
             + ' key=' + (p.pixivTag || '-') + ' std=' + (p.standardTag || '-')
-            + ' cat=' + (p.category || '-') + ' overwrite=' + p.overwrite
+            + ' cat=' + (p.category || '-') + ' op=' + (p.op || '-')
             + ' mapped=' + (MASTER.tagMap.other[p.pixivTag] || '-')
             + ' on=' + document.querySelector('[data-act=bind]').classList.contains('on');
         }, 500);
@@ -625,8 +623,45 @@
           const after = !!(S.master && S.master.tagMap
             && S.master.tagMap.other['オリジナル'] === '原创');
           document.title = 'BINDREFRESH cache=' + inCache + ' reload=' + ok + ' after=' + after
-            + ' key=' + ((window.__pgwNamingPosts || [])[0] || {}).pixivTag;
+            + ' key=' + (((window.__pgwMasterPosts || []).find(x => x.op === 'map-add')) || {}).pixivTag;
         }, 600);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('unmap=1')) {
+      // 绑定模式下点已绑定标签 = 解绑：先选规范名（前提），再点绿圈标签
+      setTimeout(() => {
+        const link = document.querySelector('a[href*="%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB"]');
+        document.querySelector('[data-act=bind]').click();
+        const chip = document.querySelector('.pgw-chip[data-cat="other"][data-tag="原创"]');
+        if (chip) chip.click();
+        if (link) link.click();
+        setTimeout(() => {
+          const p = (window.__pgwMasterPosts || []).find(x => x.op === 'map-remove') || {};
+          document.title = 'UNBIND status=' + document.querySelector('[data-role=status]').textContent
+            + ' op=' + (p.op || '-') + ' key=' + (p.pixivTag || '-')
+            + ' gone=' + (MASTER.tagMap.other['オリジナル'] === undefined)
+            + ' ring=' + (link ? link.classList.contains('pgw-tag-mapped') : 'none')
+            + ' on=' + document.querySelector('[data-act=bind]').classList.contains('on');
+        }, 500);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('bindwork=1')) {
+      // 绑定模式下换作品页：mapMode/mapTarget 保留，新 DOM 标签高亮重建
+      setTimeout(async () => {
+        document.querySelector('[data-act=bind]').click();
+        const chip = document.querySelector('.pgw-chip[data-cat="other"][data-tag="原创"]');
+        if (chip) chip.click();
+        await window.__pgw.panel.openArtwork('125068140');
+        setTimeout(() => {
+          const p = window.__pgw.panel;
+          const link = document.querySelector('a[href*="%E3%82%AA%E3%83%AA%E3%82%B8%E3%83%8A%E3%83%AB"]');
+          document.title = 'BINDWORK mode=' + p.mapMode + ' target=' + (p.mapTarget && p.mapTarget.tag)
+            + ' status=' + document.querySelector('[data-role=status]').textContent
+            + ' ring=' + (link ? link.classList.contains('pgw-tag-mapped') : 'none')
+            + ' dash=' + (link ? link.classList.contains('pgw-tag-mappable') : 'none');
+        }, 200);
       }, 300);
       return;
     }
@@ -644,7 +679,7 @@
       return;
     }
     if (location.hash.includes('bindoffline=1')) {
-      // 离线绑定：本地先写进 tagMap 并入队，重连后补写收件箱
+      // 离线绑定：本地先写进 tagMap 并入队，重连后经 master-tag 补写母本 tagMap
       setTimeout(() => {
         document.querySelector('[data-act=bind]').click();
         const chip = document.querySelector('.pgw-chip[data-cat="other"][data-tag="原创"]');
@@ -654,13 +689,14 @@
         setTimeout(() => {
           const q1 = JSON.parse(window.__gmStore.pgw_queue || '[]');
           const first = 'BINDOFFLINE status=' + document.querySelector('[data-role=status]').textContent
-            + ' queue=' + q1.length + ' kind=' + (q1[0] && q1[0].kind);
+            + ' queue=' + q1.length + ' kind=' + (q1[0] && q1[0].kind)
+            + ' op=' + (q1[0] && q1[0].op);
           window.__pgwOnline = true;
           document.querySelector('[data-act=settings]').click();
           document.querySelector('[data-act=save]').click();
           setTimeout(() => {
             const q2 = JSON.parse(window.__gmStore.pgw_queue || '[]');
-            const applied = window.__pgwNamingApplied || [];
+            const applied = (window.__pgwMasterApplied || []).filter(x => x.op === 'map-add');
             document.title = first + ' -> ONLINE queue=' + q2.length
               + ' applied=' + applied.length + ' key=' + (applied[0] && applied[0].pixivTag);
           }, 1000);
