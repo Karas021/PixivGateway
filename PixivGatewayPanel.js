@@ -145,10 +145,20 @@
                     onload: (r) => {
                         let data = null;
                         try { data = JSON.parse(r.responseText || 'null'); } catch (e) { data = null; }
+                        // 4xx 的详情在 data.error 里（{code,message,...}）；不解析出来
+                        // 面板只能显示「HTTP 422」，根本看不出是哪条校验拒的。
+                        let error = null;
+                        if (data && data.error) {
+                            error = typeof data.error === 'string' ? data.error
+                                : (data.error.code
+                                    ? data.error.code + '：' + (data.error.message || '')
+                                    : JSON.stringify(data.error));
+                        }
                         resolve({
                             ok: r.status >= 200 && r.status < 300,
                             status: r.status,
                             data,
+                            error,
                             version: headerValue(r.responseHeaders, 'x-master-version'),
                             pending: headerValue(r.responseHeaders, 'x-inbox-pending'),
                         });
@@ -1234,12 +1244,32 @@
         }
 
         clearPageTagHighlight() {
-            document.querySelectorAll('.pgw-tag-mappable, .pgw-tag-mapped').forEach(link => {
-                if (Object.prototype.hasOwnProperty.call(link.dataset, 'pgwTitle')) {
-                    link.title = link.dataset.pgwTitle;
-                    delete link.dataset.pgwTitle;
+            // 已映射标签的绿圈是常驻状态，退出绑定模式只撤「可绑定」虚线框。
+            document.querySelectorAll('a.pgw-tag-mappable').forEach(link => {
+                link.classList.remove('pgw-tag-mappable');
+            });
+            this.refreshMappedPageTags();
+        }
+
+        // 母本就绪 / 映射变化后刷新网页标签上的常驻绿圈（与绑定模式无关）。
+        refreshMappedPageTags() {
+            if (this.mapMode) return;  // 绑定模式里由 highlightPageTags 统一处理
+            document.querySelectorAll('a[href*="/tags/"]').forEach(link => {
+                if (this.root && this.root.contains(link)) return;
+                const mapped = this.findMappedTarget(link);
+                if (mapped) {
+                    if (!link.classList.contains('pgw-tag-mapped')) {
+                        link.dataset.pgwTitle = link.title || '';
+                    }
+                    link.classList.add('pgw-tag-mapped');
+                    link.title = '已绑定到' + (CAT_LABEL[mapped.cat] || mapped.cat) + '：' + mapped.tag;
+                } else if (link.classList.contains('pgw-tag-mapped')) {
+                    link.classList.remove('pgw-tag-mapped');
+                    if (Object.prototype.hasOwnProperty.call(link.dataset, 'pgwTitle')) {
+                        link.title = link.dataset.pgwTitle;
+                        delete link.dataset.pgwTitle;
+                    }
                 }
-                link.classList.remove('pgw-tag-mappable', 'pgw-tag-mapped');
             });
         }
 
@@ -2070,6 +2100,8 @@
         const hadMaster = !!Store.master;
         panel.setDot('warn', hadMaster ? '使用母本缓存，正在验证网关…' : '正在连接网关…');
         panel.render();
+        // 用本地母本先把已映射标签的常驻绿圈画出来，不必等网关确认
+        panel.refreshMappedPageTags();
 
         let settled = false;
         const settle = (ok) => {
@@ -2080,6 +2112,8 @@
                     : (Store.master ? '网关未连接（使用母本缓存）' : (Store.masterError || '网关未连接')));
             // 启动时连缓存都没有：之前没法自动匹配，等母本到了补一次
             if (!hadMaster && ok && panel.meta) panel.autoMatch();
+            // 母本刷新后重画常驻绿圈（映射可能在服务端被别人改过）
+            panel.refreshMappedPageTags();
             // 只在确认网关可达后才拉新库存快照；离线时保留缓存角标，不空请求
             if (ok) markDownloaded(true);
             // 重连成功后冲刷离线队列（master 编辑先于 job）
@@ -2179,8 +2213,11 @@
     .pgw-tool-label{width:48px;height:20px;border-radius:4px;font-size:10px;padding:0 1px;white-space:nowrap}
     .pgw-bind-btn.on{background:rgba(120,200,255,.32);border-color:rgba(140,210,255,.85);color:#eaf6ff}
     .pgw-chip.mapping-target,.pgw-tab.mapping-target{outline:2px solid #e0a92e;outline-offset:1px}
-    a.pgw-tag-mappable{outline:1px dashed rgba(120,200,255,.95)!important;outline-offset:2px;cursor:crosshair!important}
-    a.pgw-tag-mapped{outline-style:solid!important;outline-color:rgba(126,211,126,.95)!important}
+    /* Pixiv 自己的 a 规则可能带 outline:none!important；提高权重并用 box-shadow 兜底 */
+    html body a.pgw-tag-mappable{outline:2px dashed rgba(120,200,255,.95)!important;outline-offset:2px;
+        box-shadow:0 0 0 1px rgba(120,200,255,.55)!important;cursor:crosshair!important}
+    html body a.pgw-tag-mapped{outline:2px solid rgba(126,211,126,.95)!important;outline-offset:2px;
+        box-shadow:0 0 0 1px rgba(126,211,126,.6)!important}
     .pgw-tool-text{font-size:10px;font-weight:600}
     .pgw-add-box{display:inline-flex;align-items:center;gap:3px}
     .pgw-add-btn{font-size:13px;line-height:1;padding:0}

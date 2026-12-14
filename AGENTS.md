@@ -118,6 +118,11 @@
     请求走 `POST /api/naming`，带 `category/pixivTag/standardTag/overwrite:true`；离线时本地先写 `master.tagMap`
     并以 `kind:'naming'` 入同一队列，重连 flush 时排在 job 之前（顺序：master → naming → job）。Esc 或再点
     按钮退出，不做变更审计 JSON。
+    **已映射标签的绿圈是常驻状态**：`refreshMappedPageTags()` 在母本就绪/绑定后刷新，退出绑定模式只撤
+    「可绑定」虚线框（`pgw-tag-mappable`），不撤绿圈（`pgw-tag-mapped`）；样式用 `html body a.pgw-tag-*`
+    提高权重并加 `box-shadow`，避免 Pixiv 自身 `a{outline:none}` 盖掉。
+    `API.request` 的 onload 必须解析 `data.error` 成 `code：message`——否则 422 只剩「HTTP 422」，
+    看不出是 `CATEGORY_MISMATCH` / `IDENTITY_MAP` / `UNKNOWN_STANDARD_TAG` 哪支（真实服务已验证这三支）。
 
 ## 提交纪律
 
