@@ -14,7 +14,7 @@
 <div class="hint">
   面板测试页（不联网）：GM_* 与 /ajax/illust 全部打桩，母本用下面的假数据。<br>
   点作品名字=换页，点圆圈=选中；拖动预览区标签可调顺序。<br>
-  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线先渲染、#offline-hang=1 看有缓存+GM 不回调时灯最终置红、#cached=1/#cached-old=1 看新鲜/过期库存角标、#badgerefresh=1 看过期角标拉新快照后褪回绿、#qoffline=1 看离线 job 入队→重连冲刷、#mqoffline=1 看离线 master 编辑入队→重连补写、#bind=1 看原创加粗标签绑定、#bindtranslate=1 看翻译标签绑定、#bindoffline=1 看离线映射入队→重连冲刷、#mapped=1 看已映射标签常驻绿圈、#bind422=1 看 422 错误码回显、#dual=1 看同 href 双文本分别绑定/解绑、#aitag=1 看 AI生成标签绑定、#worknav=1 看绑定模式点作品换页、#addmember=1 看作品下新增角色归入 membership。
+  调试：#pages=1 选 0/2 发送、#pagesdone=1 看成功 ✓、#save=1 看顶栏同步时间、#mutual=1 看设置/页码互斥、#foldui=1 看折叠态、#offline=1 看后端离线先渲染、#offline-hang=1 看有缓存+GM 不回调时灯最终置红、#cached=1/#cached-old=1 看新鲜/过期库存角标、#badgerefresh=1 看过期角标拉新快照后褪回绿、#qoffline=1 看离线 job 入队→重连冲刷、#mqoffline=1 看离线 master 编辑入队→重连补写、#bind=1 看原创加粗标签绑定、#bindtranslate=1 看翻译标签绑定、#bindoffline=1 看离线映射入队→重连冲刷、#mapped=1 看已映射标签常驻绿圈、#bind422=1 看 422 错误码回显、#dual=1 看同 href 双文本分别绑定/解绑、#aitag=1 看 AI生成标签绑定、#worknav=1 看绑定模式点作品换页、#addmember=1 看作品下新增角色归入 membership、#searchall=1 看搜索跨作品、#searchclear=1 看搜索栏清空按钮。
 </div>
 <div class="thumbs">
   <a href="/artworks/130751927"></a>
@@ -730,6 +730,54 @@
               + ' inMembership=' + inMem
               + ' status=' + document.querySelector('[data-role=status]').textContent;
           }, 400);
+        }, 250);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('searchall=1')) {
+      // 搜索跨作品：在 BangDream 视图下搜「甘雨」（属原神），应能显示
+      setTimeout(() => {
+        const workTab = [...document.querySelectorAll('.pgw-tab[data-act=work]')]
+          .find(n => n.dataset.work === 'BangDream');
+        if (workTab) workTab.click();
+        setTimeout(() => {
+          const input = document.querySelector('[data-role=search]');
+          if (input) {
+            input.value = '甘雨';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          setTimeout(() => {
+            const chips = [...document.querySelectorAll('.pgw-chip[data-cat=characters] .pgw-chip-name')]
+              .map(n => n.textContent.trim());
+            const scope = document.querySelector('[data-role=content-characters] .pgw-scope');
+            document.title = 'SEARCHALL hasGanyu=' + chips.includes('甘雨')
+              + ' chips=' + chips.join(',')
+              + ' scope=' + (scope ? scope.textContent : '-');
+          }, 250);
+        }, 250);
+      }, 300);
+      return;
+    }
+    if (location.hash.includes('searchclear=1')) {
+      // 搜索栏左侧清空按钮：输入筛选→点清空→恢复全部
+      setTimeout(() => {
+        const input = document.querySelector('[data-role=search]');
+        if (input) {
+          input.value = '甘雨';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        setTimeout(() => {
+          const before = [...document.querySelectorAll('.pgw-chip[data-cat=characters] .pgw-chip-name')]
+            .map(n => n.textContent.trim());
+          const btn = document.querySelector('[data-act=search-clear]');
+          if (btn) btn.click();
+          setTimeout(() => {
+            const after = [...document.querySelectorAll('.pgw-chip[data-cat=characters] .pgw-chip-name')]
+              .map(n => n.textContent.trim());
+            const input2 = document.querySelector('[data-role=search]');
+            document.title = 'SEARCHCLEAR before=' + before.join(',') + ' | after=' + after.join(',')
+              + ' value=' + (input2 ? JSON.stringify(input2.value) : '-');
+          }, 250);
         }, 250);
       }, 300);
       return;

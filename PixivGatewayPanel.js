@@ -598,7 +598,10 @@
                 </div>
                 <div class="pgw-body">
                     <div class="pgw-meta" data-role="meta">等待作品信息…</div>
-                    <input class="pgw-search" data-role="search" placeholder="筛选当前可见的 tag…" />
+                    <div class="pgw-search-box">
+                        <button class="pgw-search-clear" data-act="search-clear" title="清空搜索">×</button>
+                        <input class="pgw-search" data-role="search" placeholder="搜索所有规范名…" />
+                    </div>
                     <div class="pgw-rows" data-role="rows"></div>
                     <div class="pgw-actions">
                         <button class="pgw-primary" data-act="send">发送到网关</button>
@@ -1459,6 +1462,14 @@
                     this.check = null;
                     this.render();
                     return;
+                case 'search-clear': {
+                    const box = $('[data-role=search]', this.root);
+                    if (box) box.value = '';
+                    this.search = '';
+                    this.renderRows();
+                    if (box) box.focus();
+                    return;
+                }
                 case 'rematch':
                     this.autoMatch();
                     return;
@@ -1793,9 +1804,10 @@
             const content = el('div', 'pgw-content');
             content.setAttribute('data-role', 'content-' + cat);
             if (cat === 'characters') {
-                const scope = (!Naming.activeWork || Naming.activeWork === UNCAT)
-                    ? '未分类 · 无归属角色'
-                    : '当前作品 · ' + Naming.activeWork;
+                const scope = this.search ? '搜索结果 · 全部角色（跨作品）'
+                    : (!Naming.activeWork || Naming.activeWork === UNCAT)
+                        ? '未分类 · 无归属角色'
+                        : '当前作品 · ' + Naming.activeWork;
                 const line = el('div', 'pgw-scope', scope);
                 content.appendChild(line);
             }
@@ -1839,7 +1851,10 @@
             const options = ((master[cat] || {}).options) || {};
             let tags = Object.keys(options);
 
-            if (cat === 'characters') {
+            // 搜索时跨作品：直接对全部规范名匹配，不受当前作品视图/未分类过滤限制。
+            if (this.search) {
+                tags = tags.filter(t => t.toLowerCase().includes(this.search));
+            } else if (cat === 'characters') {
                 const membership = master.membership || {};
                 if (Naming.activeWork && Naming.activeWork !== UNCAT) {
                     // 具体作品下只列该作品成员；无归属角色统一收进「未分类」，不在这里掺和
@@ -1851,7 +1866,6 @@
                     tags = tags.filter(t => !known.has(t));
                 }
             }
-            if (this.search) tags = tags.filter(t => t.toLowerCase().includes(this.search));
             // 本地新增（不在母本白名单、提交会被复核拒绝）的标签也显示成 chip，可点掉
             Naming.order.forEach(x => {
                 if (x.cat === cat && !Object.prototype.hasOwnProperty.call(options, x.tag) && !tags.includes(x.tag)) {
@@ -2281,9 +2295,14 @@
         max-height:calc(100vh - 40px)}
     .pgw.collapsed .pgw-body{display:none}
     .pgw-meta{color:#9a9a9a;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
-    .pgw-search{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:4px;
-        color:#eee;padding:3px 6px;font-size:11px;outline:none}
+    .pgw-search-box{display:flex;align-items:center;gap:3px}
+    .pgw-search{flex:1;min-width:0;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+        border-radius:4px;color:#eee;padding:3px 6px;font-size:11px;outline:none}
     .pgw-search:focus{border-color:rgba(74,158,255,.6)}
+    .pgw-search-clear{flex:none;width:20px;height:20px;padding:0;line-height:18px;text-align:center;
+        background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:4px;
+        color:#bbb;font-size:14px;cursor:pointer}
+    .pgw-search-clear:hover{color:#fff;border-color:rgba(255,255,255,.3)}
     .pgw-rows{border:1px solid rgba(255,255,255,.12);border-radius:6px;overflow:hidden}
     .pgw-row{display:flex;border-top:1px solid rgba(255,255,255,.1);min-height:0}
     .pgw-row:first-child{border-top:0}

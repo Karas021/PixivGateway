@@ -16,7 +16,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）/`#worknav`（绑定模式点作品换页）/`#addmember`（作品下新增角色归入 membership）看映射行为，结果写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）/`#worknav`（绑定模式点作品换页）/`#addmember`（作品下新增角色归入 membership）/`#searchall`（搜索跨作品）/`#searchclear`（搜索清空按钮）看映射行为，结果写进 title） |
 
 ## 硬约束
 
@@ -90,6 +90,9 @@
 18. **未分类** = 没有「有效归属作品」的角色，只作为作品列表最前面的视图分组（`UNCAT`），
     不能进文件名、不能参与选中；具体作品视图只列该作品成员。有效 = 该作品仍在 `works.options` 中；
     已从 works 删除但留在 `membership` 里的作品不算归属，其角色落入未分类。
+    **搜索跨作品**：`this.search` 非空时 `fillChips` 跳过作品视图/未分类过滤，对全部白名单规范名匹配，
+    搜索的角色栏 scope 显示「全部角色（跨作品）」；搜索框左侧 `×`（`data-act=search-clear`）清空 `search`
+    并重绘 rows。清空按钮只重置筛选，不动选中。
 19. **底栏与页码**：发送 / 设置 / 页码三个按钮等宽等高，页码区默认折叠；页码从 `0` 开始（与文件名 `_pN` 一致）。
     `selectedPages` 为空或满选都下发 `pages: []`（网关按全量），只发真子集；换作品重置并收起，任务终态成功页显示 `✓N`
     但仍可点击，不自动加 `force`。status 行只承载即时反馈/终态/错误，不写「按映射预选」和逐页进度；
