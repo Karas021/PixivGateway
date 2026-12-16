@@ -326,7 +326,7 @@
                 const payload = {
                     op: item.op === 'add' && item.pixivTag ? 'map-add' : item.op,
                     category: item.category, tag: item.tag, newTag: item.newTag,
-                    pixivTag: item.pixivTag, standardTag: item.standardTag,
+                    pixivTag: item.pixivTag, standardTag: item.standardTag, work: item.work,
                 };
                 const res = await API.post('/api/master-tag', payload);
                 if ((res.ok && res.data && res.data.ok) || res.status === 400 || res.status === 422) {
@@ -758,12 +758,8 @@
                 const act = e.target.closest('[data-act]');
                 if (act) {
                     if (act.dataset.act === 'work') {
-                        if (this.mapMode && act.dataset.cat === 'works') {
-                            this.armMapTarget('works', act.dataset.work);
-                            this.render();
-                            this.applyMapTargetHighlight();
-                            return;
-                        }
+                        // 绑定模式下点作品一律换页（切角色视图），不再把作品当映射目标；
+                        // 作品类网页标签若要绑定，走 works 栏里的普通 chip 选目标。
                         return this.onWorkClick(act.dataset.work, !!e.target.closest('.pgw-circle'));
                     }
                     return this.action(act.dataset.act, act);
@@ -1135,6 +1131,11 @@
                 this.render();
                 return;
             }
+            // 绑定模式下点作品只为换页看该作品的角色，绝不改选中（也不当映射目标）
+            if (this.mapMode) {
+                this.render();
+                return;
+            }
             // 锁定：点标签任意位置都选中；解锁：只有点圆圈才选中，点名字仅换页
             if (this.ui.lockMode || isCircle) Naming.toggle('works', work);
             this.render();
@@ -1148,15 +1149,28 @@
             const name = sanitizeSegment(raw);
             this.cancelAdd(false);
             if (!name) { this.render(); return; }
+            // 在某作品视图下新增角色：带 work 让后端把角色写进该作品 membership
+            const work = (cat === 'characters' && Naming.activeWork && Naming.activeWork !== UNCAT)
+                ? Naming.activeWork : '';
             const payload = { op: 'add', category: cat, tag: name };
+            if (work) payload.work = work;
             const res = await API.post('/api/master-tag', payload);
+            // 本地乐观：把角色加进当前作品 membership，新增后立刻在该作品视图里可见
+            const localMembership = (work && Store.master) ? (Store.master.membership || (Store.master.membership = {})) : null;
+            const addLocalMember = () => {
+                if (!localMembership) return;
+                const members = localMembership[work] || (localMembership[work] = []);
+                if (!members.includes(name)) members.push(name);
+            };
             if (res.ok && res.data && res.data.ok) {
                 await Store.loadMaster(true);
                 Naming.add(cat, name);
-                this.setStatus('已写入母本：' + name
+                this.setStatus('已写入母本' + (work ? '并归入「' + work + '」' : '') + '：' + name
                     + (res.data.warning ? '（' + res.data.warning + '）' : ''), 'ok');
             } else if (res.status === 0) {
+                addLocalMember();
                 Naming.add(cat, name);
+                Store.persistMaster();
                 Queue.enqueue(payload, 'master');
                 this.setStatus('已本地加入，待发送（' + Queue.count() + ' 条）：' + name, 'warn');
             } else {

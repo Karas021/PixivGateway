@@ -16,7 +16,7 @@
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
 | 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
-| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）看映射行为，结果写进 title） |
+| 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）/`#worknav`（绑定模式点作品换页）/`#addmember`（作品下新增角色归入 membership）看映射行为，结果写进 title） |
 
 ## 硬约束
 
@@ -123,6 +123,10 @@
     `Queue.flush()` **先冲 master 再冲 job**：离线新增的 tag 若还不在服务端母本，job 会被 UNKNOWN_TAG 拒。
     master 成功(200)/确定性拒绝(400/422)都出队（重复删除类错误不该卡死队列），网络失败留队且本轮不再发 job；
     有成功则用短超时 `loadMaster(true, 3000)` 刷新母本，重绘由调用方在 flush 的 `.then` 里做。
+    **在某作品视图下新增角色归入该作品**：`commitAdd` 在 `cat==='characters'` 且 `activeWork` 是具体作品时
+    给 master-tag 的 `add` 带 `work`；后端 `master_edit.edit` 把角色加进 `membership[work]`（去重保序，
+    work 必须在 works.options 否则 422），离线入队也要带 work 并在本地乐观写 membership + persistMaster。
+    tagMap 映射的 add 不带 work，不受影响。
 25. **网页标签绑定**：预览工具栏「绑定」按钮进入映射模式；**先点面板规范名定目标（硬前提）**，再点网页标签。
     `pixivTag` 键**取每个 link 自己的显示文本**（`pageTagInfo().key`，清洗后缀/零宽字符），与参考脚本
     `PixivFileNameEditor.js::getPageTagText()` 同语义。日文主标签「胡蝶しのぶ」与中文副标签「蝴蝶忍」
@@ -141,6 +145,8 @@
     **点已绑定标签 = 解绑**（按该标签自身 cat，不是目标的 cat；删的是 `mapped.key` 实际命中键），底栏只报规范名（不带类别前缀）。
     绑定模式下换作品页：不清 `mapMode`/`mapTarget`，`autoMatch()` 在新 DOM 重画高亮并恢复底栏提示；
     `render()` 重建工具栏后要恢复绑定按钮 `.on` 与目标黄圈。Esc 或再点按钮退出。
+    **绑定模式下点作品 tab 一律换页**（`bind()` 的 `data-act=work` 不再劫持成 `armMapTarget('works',...)`；
+    `onWorkClick` 在 mapMode 下只 `setActiveWork` 不 toggle 选中），作品类网页标签要绑定就走 works 栏 chip 选目标。
     **绿圈常驻**：`refreshMappedPageTags()` 在母本就绪/绑定后刷新，退出绑定模式只撤
     「可绑定」虚线框（`pgw-tag-mappable`→`pgw-tag-mappable`），不撤绿圈（`pgw-tag-mapped`）；样式用
     `html body a.pgw-tag-*` 提高权重并加 `box-shadow`，避免 Pixiv 自身 `a{outline:none}` 盖掉。

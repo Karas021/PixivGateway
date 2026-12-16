@@ -148,6 +148,35 @@ class MasterMapTest(unittest.TestCase):
         self._add("__pgtag__", b)  # 恢复：discarded 清掉
         self.assertNotIn("__pgtag__", self._discard_map())
 
+    def test_add_character_into_work_membership(self):
+        works = list((MASTER.data["works"]["options"]).keys())
+        work = works[0]
+        name = "__新增角色__"
+        out = self.me.edit(self.state, self.master_path, {
+            "op": "add", "category": "characters", "tag": name, "work": work,
+        })
+        self.assertTrue(out["ok"])
+        m = master.current(self.master_path)[1]
+        self.assertIn(name, m["characters"]["options"])
+        self.assertIn(name, m["membership"][work])
+        # 重复加不重复
+        self.me.edit(self.state, self.master_path, {
+            "op": "add", "category": "characters", "tag": name, "work": work,
+        })
+        self.assertEqual(master.current(self.master_path)[1]["membership"][work].count(name), 1)
+        # 不带 work 的新增不写 membership
+        name2 = "__无归属角色__"
+        self.me.edit(self.state, self.master_path, {
+            "op": "add", "category": "characters", "tag": name2,
+        })
+        m2 = master.current(self.master_path)[1]
+        self.assertTrue(all(name2 not in v for v in m2["membership"].values()))
+        # 非法 work 被拒
+        with self.assertRaises(ValueError):
+            self.me.edit(self.state, self.master_path, {
+                "op": "add", "category": "characters", "tag": "x", "work": "__不存在作品__",
+            })
+
 
 class InboxMigrationTest(unittest.TestCase):
     """历史 inbox 的映射要一次性并入母本 tagMap，避免旧绑定丢失。"""

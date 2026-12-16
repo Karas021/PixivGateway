@@ -282,6 +282,20 @@ def edit(state_dir: Path, master_path: Path, payload: dict) -> dict:
             if tag in retained:
                 retained.remove(tag)
                 changed_master = True
+            # 在某作品视图下新增角色：同时把角色归入该作品 membership。
+            # 只在 characters 分类、work 确在 works.options 时生效，去重且保序；
+            # 这样面板当前作品视图下点 + 新增的角色立刻可见（不会落进未分类）。
+            work = util.s(payload.get("work"))
+            if cat == "characters" and work:
+                works_opts = ((master.get("works") or {}).get("options") or {})
+                if work not in works_opts:
+                    raise ValueError(f"作品「{work}」不在 works.options 里，无法归入")
+                members = master["membership"].setdefault(work, [])
+                if not isinstance(members, list):
+                    members = master["membership"][work] = []
+                if tag not in members:
+                    members.append(tag)
+                    changed_master = True
 
         elif op == "remove":
             if tag not in options:
