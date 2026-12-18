@@ -10,7 +10,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
-// @connect      127.0.0.1
+// @connect      192.168.1.3
 // @connect      localhost
 // ==/UserScript==
 
@@ -34,7 +34,7 @@
 
     // ===================== 配置 =====================
     const API_DEFAULTS = {
-        base: 'http://127.0.0.1:8644',
+        base: 'http://192.168.1.3:8644',
         token: '',
         library: '',          // 空 = 用网关的 default_library
         ugoiraFormat: 'apng', // apng | gif（网关只接受这两种）
