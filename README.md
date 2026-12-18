@@ -1,6 +1,6 @@
 # PixivGateway
 
-给油猴面板 `PixivGatewayPanel.js` 用的本机服务：下发母本、接下载任务、收命名映射、报库存。
+给油猴面板 `PixivGatewayPanel.user.js` 用的本机服务：下发母本、接下载任务、收命名映射、报库存。
 纯标准库 Python（3.11+），无第三方依赖；只管 PC 侧，不含任何 UI 页面。
 
 ## 启动
@@ -50,9 +50,15 @@ aria2c 会直接退出（`errorCode=1 Failed to open the file`），表现为「
   不会碰正式 `state/` 与图库；`test/master.json`、`test/state/`、`test/downloads/`、`test/logs/` 都 gitignore。
 - 启动日志第一行会打 `profile=test|prod`，随后打印接口清单（不再自动开浏览器）；`index_paths` 为空时库存只来自 ledger。
 
-## 油猴面板（`PixivGatewayPanel.js`）
+## 油猴面板（`PixivGatewayPanel.user.js`）
 
 合并旧的两个脚本（`PixivFileNameEditor.js` + `PixivDownloaderScript.js`）成一个，装到 Tampermonkey 即可。
+
+局域网内给平板/手机安装：先在 PC 上双击 `serve_userscript.bat`（在项目根起一个端口 8000 的静态服务），
+再在平板/手机浏览器的油猴里用 `http://<PC局域网IP>:8000/PixivGatewayPanel.user.js` 这个 URL 安装。
+装好后注意两件事：① 浏览器若弹出「允许访问附近设备 / 本地网络」权限，**必须允许**——
+HTTPS 的 pixiv 页面请求局域网 http 地址会被浏览器先拦，权限没给时请求发不出去，面板只显示「连不上」；
+② 在面板设置里把 Token 填成服务端 `settings.json` 里的值（本机环境是 `114514`），否则接口返回 401。
 UI 结构照旧脚本，只是数据与下载都改走网关：
 
 - **布局**：左侧一列分类名（其他 / 作品 / 角色 / 预览），右侧内容区；三个分类纵向堆叠，不切 tab。

@@ -15,7 +15,7 @@
 | 任务状态机、ffmpeg 转码 | `gateway/jobs.py` |
 | 库存来源（加新图库） | `gateway/storage.py` + `config/settings.json` 的 `libraries` |
 | 配置键 | `gateway/config.py` 的 `DEFAULTS` + `config/settings.example.json`；启动参数/配置键速查注在 `run.bat` |
-| 油猴面板 UI / 命名组装 | `PixivGatewayPanel.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`） |
+| 油猴面板 UI / 命名组装 | `PixivGatewayPanel.user.js`（Naming / Panel 两个对象；命名规则改动要同步 `gateway/naming.py` 的校验）；标签长按/右键弹编辑删除菜单（`bindLongPress`，写母本走 `/api/master-tag`）；局域网内用 `serve_userscript.bat` 起静态服务供平板/手机油猴从 URL 安装 |
 | 面板离线调试 | `tests/panel.html`（GM/ajax 全打桩；`#work=X` 点作品、`#lock=0` 解锁、`#clear=1` 清空、`#pick=a,b` 按序选中、`#drag=1` 拖拽、`#sep=60`/`#wide=80`/`#tall=40` 拖分隔条与边框、`#pages=1`/`#mutual=1`/`#foldui=1` 看页码/互斥/折叠态、`#bind`/`#bindtranslate`/`#bind422`/`#bindoffline`/`#bindrefresh`/`#unmap`（解绑）/`#bindwork`（绑定中换页）/`#dual`（同 href 双文本分别绑定）/`#aitag`（AI生成标签）/`#worknav`（绑定模式点作品换页）/`#addmember`（作品下新增角色归入 membership）/`#searchall`（搜索跨作品）/`#searchclear`（搜索清空按钮）看映射行为，结果写进 title） |
 
 ## 硬约束
@@ -32,7 +32,7 @@
 4. **ffmpeg 7+ 语法**：`-fps_mode vfr`，不要写 `-vsync`（本机 ffmpeg 9 已移除该参数）。
 5. **aria2 不是状态源**：已下载清单只认 `state/ledger.json` ∪ `PixivManager/indexes`；不要读 aria2 的下载列表判断库存。
 6. `config/settings.json` 含 cookie，已 gitignore；入库的只有 `settings.example.json`（无敏感值）。
-7. **油猴面板不自己下载、也不内嵌白名单**：`PixivGatewayPanel.js` 只做「从 `/api/master` 拿数据 + 组装文件名 +
+7. **油猴面板不自己下载、也不内嵌白名单**：`PixivGatewayPanel.user.js` 只做「从 `/api/master` 拿数据 + 组装文件名 +
    `POST /api/jobs`」，落盘与动图转码都在服务端；改文件名规则时服务端 `naming.validate` 必须同步，否则面板能拼出被拒的名字。
 
 ## 高频坑
